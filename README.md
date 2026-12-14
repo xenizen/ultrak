@@ -49,21 +49,61 @@ uv run ruff check . && uv run ruff format --check .
 # Frontend
 cd frontend
 npm test && npm run lint && npm run build
+
+# End to end: needs the stack running (docker compose up). Drags a card across the board.
+cd frontend
+npx playwright install chromium   # once
+npm run e2e
 ```
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request, checks that the
 migrations match the models (`alembic check`), and starts the whole stack with
 `docker compose up --wait` to confirm it comes up.
 
+## Using the board
+
+- **+ Card** in Planning creates a card. It opens in the detail panel on the right, where you
+  edit Hero, Why, What, How, When (days), However and Blocked, read and add notes, see the
+  card's moves, and delete it.
+- Drag a card to any cell, or use its **Move to** menu. With a keyboard, focus a card, press
+  space to pick it up, use the arrow keys, and press space again to drop it.
+- Type your name in the header. It is shown on your notes and in each card's move history.
+
+## API
+
+Interactive docs are at `/docs`. The main calls:
+
+| Method | Path | Does |
+| --- | --- | --- |
+| GET | `/api/board` | The board, cards grouped by column and lane |
+| POST | `/api/cards` | Create a card (Planning, On Track, at the bottom) |
+| GET | `/api/cards/{id}` | One card with notes, move history and risk history |
+| PATCH | `/api/cards/{id}` | Edit title, hero, why, what, how, when_days, however, blocked |
+| DELETE | `/api/cards/{id}` | Delete a card |
+| POST | `/api/cards/{id}/move` | Move to a column, lane and position |
+| POST | `/api/cards/{id}/comments` | Add a note |
+
+Working with agents such as Claude:
+
+- **Keys.** Every card has a short key such as `UK-42`.
+- **Who acted.** Send `X-UltraK-Source` (`web`, `api` or `claude`) and `X-UltraK-Actor` (a
+  name). Cards, notes and moves record them. Without headers the source is `api`.
+- **No lost updates.** Every card has a `version` that goes up on each edit or move. Send it
+  with PATCH, move or DELETE (`?version=`); if the card changed since, the API answers
+  `409 version_conflict` instead of overwriting.
+- **Clear errors.** Refusals return `{"code": "...", "message": "..."}`, for example
+  `field_not_editable` when PATCH names `column`, `lane` or a server timestamp.
+
 ## Layout
 
 ```
 backend/
-  app/            FastAPI app, settings, database session, models, response schemas
-  alembic/        Migrations: 0001 creates the schema, 0002 seeds the board
+  app/            FastAPI app: board and card endpoints, errors, actor headers, models, schemas
+  alembic/        Migrations: 0001 schema, 0002 seeds the board, 0003 keys, sources, versions
   tests/          pytest suite (runs against real PostgreSQL)
 frontend/
-  src/            React app (board grid), API types, Vitest tests
+  src/            React app (board, drag and drop, card panel), API client, Vitest tests
+  e2e/            Playwright end-to-end test
 docker-compose.yml  db, api and web services for local development
 ```
 

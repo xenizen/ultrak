@@ -1,16 +1,28 @@
 from typing import Annotated
 
-from fastapi import Depends, FastAPI, HTTPException, Response, status
+from fastapi import Depends, FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
-from sqlalchemy import select, text
+from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
 
+from app import cards
 from app.config import get_settings
 from app.db import get_session
-from app.models import DEFAULT_BOARD_ID, Board, BoardColumn, Card, Lane
-from app.schemas import BoardOut, CardSummary, ColumnOut
+from app.errors import ApiError, install_error_handlers
+from app.models import DEFAULT_BOARD_ID, Board, BoardColumn, Card, Comment, Lane
+from app.schemas import BoardOut, CardSummary, ColumnOut, ErrorOut
 
-app = FastAPI(title="UltraK API", version="0.1.0")
+app = FastAPI(
+    title="UltraK API",
+    version="0.2.0",
+    description=(
+        "A single-board kanban API. Errors return a stable `code` and a plain `message`. "
+        "Say who is acting with the `X-UltraK-Source` (web, api or claude) and "
+        "`X-UltraK-Actor` headers."
+    ),
+)
+install_error_handlers(app)
+app.include_router(cards.router)
 
 app.add_middleware(
     CORSMiddleware,
@@ -33,21 +45,34 @@ def health(session: SessionDep, response: Response) -> dict[str, str]:
     return {"status": "ok", "database": "ok"}
 
 
-@app.get("/api/board", response_model=BoardOut)
+@app.get(
+    "/api/board",
+    response_model=BoardOut,
+    responses={404: {"model": ErrorOut, "description": "board_not_found"}},
+)
 def get_board(session: SessionDep) -> BoardOut:
-    """The board with its cards, grouped by column and lane.
-
-    Phase 1 serves the seeded board read-only; card editing and moves come in Phase 2.
-    """
+    """The board with its cards, grouped by column and lane, top of each cell first."""
     board = session.get(Board, DEFAULT_BOARD_ID)
     if board is None:
-        raise HTTPException(status_code=404, detail="Board not found. Run the migrations.")
-    cards = session.scalars(
-        select(Card).where(Card.board_id == board.id).order_by(Card.position)
+        raise ApiError(404, "board_not_found", "The board does not exist. Run the migrations.")
+    counts = dict(
+        session.execute(
+            select(Comment.card_id, func.count())
+            .join(Card, Card.id == Comment.card_id)
+            .where(Card.board_id == board.id)
+            .group_by(Comment.card_id)
+        ).all()
+    )
+    board_cards = session.scalars(
+        select(Card).where(Card.board_id == board.id).order_by(Card.position, Card.number)
     ).all()
-    cells = {col: {lane: [] for lane in Lane} for col in BoardColumn}
-    for card in cards:
-        cells[card.column][card.lane].append(CardSummary.model_validate(card))
+    cells: dict[BoardColumn, dict[Lane, list[CardSummary]]] = {
+        col: {lane: [] for lane in Lane} for col in BoardColumn
+    }
+    for card in board_cards:
+        summary = CardSummary.model_validate(card)
+        summary.comment_count = counts.get(card.id, 0)
+        cells[card.column][card.lane].append(summary)
     return BoardOut(
         id=board.id,
         name=board.name,

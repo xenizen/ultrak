@@ -3,6 +3,9 @@
 Timestamps that the board rules depend on (column exits, risk periods, due dates)
 are written only by the server. They have no defaults here other than created_at
 and updated_at; Phase 3 fills them in through the move endpoint.
+
+Every change records its source (web, api, claude or system) and the actor who made it,
+so people and agents can see who changed what.
 """
 
 import enum
@@ -11,12 +14,14 @@ from datetime import datetime
 
 from sqlalchemy import (
     CheckConstraint,
+    Computed,
     DateTime,
     Enum,
     ForeignKey,
     Index,
     Integer,
     MetaData,
+    Sequence,
     Text,
     func,
 )
@@ -51,9 +56,13 @@ class Lane(enum.StrEnum):
     risk = "risk"
 
 
-class MoveSource(enum.StrEnum):
-    user = "user"
-    auto = "auto"
+class ChangeSource(enum.StrEnum):
+    """Where a change came from. system is the server itself, such as the overdue job."""
+
+    web = "web"
+    api = "api"
+    claude = "claude"
+    system = "system"
 
 
 class RiskSource(enum.StrEnum):
@@ -67,10 +76,14 @@ def _pg_enum(enum_cls: type[enum.Enum], name: str) -> Enum:
 
 board_column_enum = _pg_enum(BoardColumn, "board_column")
 lane_enum = _pg_enum(Lane, "board_lane")
-move_source_enum = _pg_enum(MoveSource, "move_source")
+change_source_enum = _pg_enum(ChangeSource, "change_source")
 risk_source_enum = _pg_enum(RiskSource, "risk_source")
 
 TZ = DateTime(timezone=True)
+
+# Numbers behind the readable card keys (UK-1, UK-2, ...). Never reused after a delete.
+card_number_seq = Sequence("card_number_seq")
+CARD_KEY_PREFIX = "UK-"
 
 
 def _uuid_pk() -> Mapped[uuid.UUID]:
@@ -97,10 +110,25 @@ class Card(Base):
     __table_args__ = (
         CheckConstraint("when_days >= 1", name="when_days_positive"),
         CheckConstraint("position >= 0", name="position_non_negative"),
+        CheckConstraint("version >= 1", name="version_positive"),
         Index("ix_cards_board_cell", "board_id", "column", "lane", "position"),
     )
 
     id: Mapped[uuid.UUID] = _uuid_pk()
+    # Short readable id: number comes from a sequence, key is "UK-<number>".
+    number: Mapped[int] = mapped_column(
+        Integer,
+        card_number_seq,
+        server_default=card_number_seq.next_value(),
+        nullable=False,
+        unique=True,
+    )
+    key: Mapped[str] = mapped_column(
+        Text,
+        Computed(f"'{CARD_KEY_PREFIX}' || number", persisted=True),
+        nullable=False,
+        unique=True,
+    )
     board_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True), ForeignKey("boards.id", ondelete="CASCADE"), nullable=False
     )
@@ -123,6 +151,13 @@ class Card(Base):
         lane_enum, nullable=False, server_default=Lane.on_track.value
     )
     position: Mapped[int] = mapped_column(Integer, nullable=False, server_default="0")
+
+    # Who created the card, and an edit counter for optimistic concurrency: a write
+    # that names an older version is refused, so no one silently overwrites a newer change.
+    source: Mapped[ChangeSource] = mapped_column(
+        change_source_enum, nullable=False, server_default=ChangeSource.api.value
+    )
+    version: Mapped[int] = mapped_column(Integer, nullable=False, server_default="1")
 
     # Server-stamped, never editable
     working_started_at: Mapped[datetime | None] = mapped_column(TZ)
@@ -163,7 +198,8 @@ class CardMove(Base):
     from_lane: Mapped[Lane] = mapped_column(lane_enum, nullable=False)
     to_lane: Mapped[Lane] = mapped_column(lane_enum, nullable=False)
     moved_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
-    source: Mapped[MoveSource] = mapped_column(move_source_enum, nullable=False)
+    source: Mapped[ChangeSource] = mapped_column(change_source_enum, nullable=False)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
 
     card: Mapped[Card] = relationship(back_populates="moves")
 
@@ -177,6 +213,7 @@ class RiskPeriod(Base):
     )
     reason: Mapped[str] = mapped_column(Text, nullable=False)
     source: Mapped[RiskSource] = mapped_column(risk_source_enum, nullable=False)
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     marked_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
     ended_at: Mapped[datetime | None] = mapped_column(TZ)
 
@@ -192,6 +229,10 @@ class Comment(Base):
     )
     author: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     body: Mapped[str] = mapped_column(Text, nullable=False)
+    source: Mapped[ChangeSource] = mapped_column(
+        change_source_enum, nullable=False, server_default=ChangeSource.api.value
+    )
+    actor: Mapped[str] = mapped_column(Text, nullable=False, server_default="")
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
 
     card: Mapped[Card] = relationship(back_populates="comments")
