@@ -37,6 +37,10 @@ jobs:
         run: |
           uv run ruff check .
           uv run ruff format --check .
+      - name: requirements.txt matches uv.lock (used by the cPanel deploy)
+        run: |
+          uv export --no-dev --no-hashes --no-emit-project --no-header -q -o /tmp/requirements.txt
+          diff requirements.txt /tmp/requirements.txt
       - name: Migrations match the models
         run: |
           uv run alembic upgrade head
@@ -89,3 +93,49 @@ jobs:
       - name: Stop the stack
         if: always()
         run: docker compose down --volumes
+
+  image:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: ultrak
+          POSTGRES_PASSWORD: ultrak
+          POSTGRES_DB: ultrak
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U ultrak"
+          --health-interval 2s
+          --health-timeout 5s
+          --health-retries 20
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build the production image
+        run: docker build -t ultrak .
+      - name: Start it with auth on
+        run: |
+          docker run -d --name ultrak --network host \
+            -e DATABASE_URL=postgresql://ultrak:ultrak@localhost:5432/ultrak \
+            -e BOARD_PASSWORD=ci-password -e SECRET_KEY=ci-secret -e COOKIE_SECURE=false \
+            ultrak
+          for i in $(seq 30); do curl -sf http://localhost:8000/api/health && break; sleep 1; done
+      - name: Check the web app, sign-in, tokens and MCP
+        run: |
+          set -e
+          B=http://localhost:8000
+          curl -sf $B/ | grep -q '<title>UltraK</title>'
+          test "$(curl -s -o /dev/null -w '%{http_code}' $B/api/board)" = 401
+          curl -sf -c jar -H 'Content-Type: application/json' \
+            -d '{"password":"ci-password"}' $B/api/auth/sign-in
+          TOKEN=$(curl -sf -b jar -H 'Content-Type: application/json' -H 'X-UltraK-Source: web' \
+            -d '{"name":"CI"}' $B/api/tokens | python3 -c 'import json,sys; print(json.load(sys.stdin)["token"])')
+          curl -sf -H "Authorization: Bearer $TOKEN" $B/api/board | grep -q '"name":"UltraK"'
+          curl -sf -H "Authorization: Bearer $TOKEN" \
+            -H 'Accept: application/json, text/event-stream' -H 'Content-Type: application/json' \
+            -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"ci","version":"1"}}}' \
+            $B/mcp | grep -q '"name":"ultrak"'
+      - name: Show logs on failure
+        if: failure()
+        run: docker logs ultrak

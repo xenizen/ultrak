@@ -17,7 +17,8 @@ docker compose up --build
 - Health check: http://localhost:8000/api/health
 
 The API container applies the database migrations on start, which also seed the single board.
-Code in `backend/app` and `frontend/src` reloads on save.
+Code in `backend/app` and `frontend/src` reloads on save. Local development runs with
+`AUTH=off`, so there is no sign-in; a deployed board keeps it on (see [Access](#access)).
 
 ## Develop without Docker
 
@@ -57,8 +58,9 @@ npm run e2e
 ```
 
 CI (`.github/workflows/ci.yml`) runs all of these on every pull request, checks that the
-migrations match the models (`alembic check`), and starts the whole stack with
-`docker compose up --wait` to confirm it comes up.
+migrations match the models (`alembic check`), starts the whole stack with
+`docker compose up --wait` to confirm it comes up, and builds the production image and
+checks sign-in, tokens and `/mcp` against it with auth on.
 
 ## Using the board
 
@@ -93,6 +95,79 @@ through the API.
   a short sunburst glow (skipped when the system asks for reduced motion) and a toast such as
   "UK-7 deployed 2 days early". On time gets a green check.
 
+## Access
+
+With `AUTH=on` (the default everywhere except `docker compose` and the tests):
+
+- **People** sign in to the web app with the board's shared password, `BOARD_PASSWORD`.
+  The session lasts `SESSION_DAYS` (30) and ends for everyone when the password changes.
+  Ten wrong passwords from one address lock it out for 15 minutes.
+- **Claude and scripts** use API tokens: `Authorization: Bearer uk_...`. Create and revoke
+  them in the web app under **API tokens**. A token has scopes (`read`, `write`, `delete`;
+  Claude's default is read and write), an expiry (90 days by default), and a source
+  (`claude` or `api`) that is recorded on every change it makes. Only a hash is stored, so
+  the token is shown once.
+- `/api/health` and `/api/auth/*` stay open; every other `/api` route needs `read` for GET,
+  `delete` for DELETE and `write` for the rest.
+
+| Setting | Default | Does |
+| --- | --- | --- |
+| `AUTH` | `on` | `off` lets anyone in. Local development and tests only |
+| `BOARD_PASSWORD` | empty | The web app password. Empty turns web sign-in off; tokens still work |
+| `SECRET_KEY` | random at start | Signs session cookies. Set it, or each restart signs everyone out |
+| `COOKIE_SECURE` | `true` | Send the session cookie over HTTPS only |
+| `STATIC_DIR` | empty | Folder with the built web app; the production image sets it |
+| `BASE_PATH` | empty | Serve under a sub-path, such as `/ultrak`. A proxy may strip it or not |
+
+## Claude and the MCP server
+
+The API serves an MCP server at `/mcp` (Streamable HTTP). Its tools call the REST API with
+the caller's token, so Claude follows the same rules as everyone: it cannot set a time,
+skip the risk reason or overwrite a newer edit, and its changes show as made by Claude.
+
+Tools: `board_summary`, `get_board`, `search_cards`, `get_card`, `list_risks`,
+`recent_activity`, `create_card`, `update_card`, `move_card`, `add_comment`, `set_blocked`
+and `delete_card` (needs the `delete` scope).
+
+Connect Claude Code (the API tokens panel shows this command with your token filled in):
+
+```sh
+claude mcp add --transport http ultrak https://<your board>/mcp \
+  --header "Authorization: Bearer uk_..."
+```
+
+claude.ai and Claude Desktop custom connectors sign in with OAuth, which is the next step;
+until then use Claude Code.
+
+## Deploy
+
+The root `Dockerfile` builds one production image: the API serves the built web app,
+the REST API and `/mcp`. It needs PostgreSQL 16 and these environment variables:
+`DATABASE_URL` (a `postgres://` URL from the host works as is), `BOARD_PASSWORD` and
+`SECRET_KEY`. It applies migrations on start and listens on `$PORT` (8000).
+
+```sh
+docker build -t ultrak .
+docker run -p 8000:8000 -e DATABASE_URL=... -e BOARD_PASSWORD=... -e SECRET_KEY=... ultrak
+```
+
+### cPanel hosting (the live board)
+
+The live board runs at https://www.enochmgmt.com/ultrak/ on a cPanel account, as a
+Python app behind Phusion Passenger (WSGI). `passenger_wsgi.py` wraps the app with
+a2wsgi and runs its startup, and cron runs `python -m app.overdue` every 15 minutes
+because Passenger stops idle workers. To deploy, from a checkout on a computer with the
+SSH key:
+
+```sh
+deploy/cpanel/deploy.sh
+```
+
+The first run creates the Python app, the database and a private `.env` with generated
+secrets, and saves the board password to `~/ultrak-board-password.txt`. After a change
+to the backend's dependencies, run `uv export --no-dev --no-hashes --no-emit-project --no-header -o
+requirements.txt` in `backend/` (CI checks it).
+
 ## API
 
 Interactive docs are at `/docs`. The main calls:
@@ -106,12 +181,19 @@ Interactive docs are at `/docs`. The main calls:
 | DELETE | `/api/cards/{id}` | Delete a card |
 | POST | `/api/cards/{id}/move` | Move to a column, lane and position; `reason` is required into Risk |
 | POST | `/api/cards/{id}/comments` | Add a note |
+| GET | `/api/cards` | Search: `q`, `column`, `lane`, `hero`, `blocked`, `overdue`, `limit` |
+| GET | `/api/board/summary` | Counts per cell, and the cards at risk, blocked, due soon or early |
+| GET | `/api/activity` | Changes in order: created, moved, notes, risks (`since`, `limit`) |
+| GET, POST, DELETE | `/api/tokens` | List, create and revoke API tokens (signed-in web app only) |
+
+`{id}` can be the card's UUID or its key, such as `UK-42`.
 
 Working with agents such as Claude:
 
 - **Keys.** Every card has a short key such as `UK-42`.
 - **Who acted.** Send `X-UltraK-Source` (`web`, `api` or `claude`) and `X-UltraK-Actor` (a
-  name). Cards, notes and moves record them. Without headers the source is `api`.
+  name). Cards, notes and moves record them. Without headers the source is `api`. With an
+  API token, the token's source always wins and its name is the default actor.
 - **No lost updates.** Every card has a `version` that goes up on each edit or move. Send it
   with PATCH, move or DELETE (`?version=`); if the card changed since, the API answers
   `409 version_conflict` instead of overwriting.
@@ -128,13 +210,16 @@ Working with agents such as Claude:
 ```
 backend/
   app/            FastAPI app: board and card endpoints, time and risk rules (rules.py),
-                  server clock, positions, errors, actor headers, models, schemas
-  alembic/        Migrations: 0001 schema, 0002 seeds the board, 0003 keys, sources, versions
+                  sign-in and tokens (auth.py), search, summary and activity (views.py),
+                  MCP server (mcp_server.py), server clock, positions, errors, models
+  alembic/        Migrations: 0001 schema, 0002 seeds the board, 0003 keys, sources,
+                  versions, 0004 API tokens
   tests/          pytest suite (runs against real PostgreSQL; time rules use a fake clock)
 frontend/
   src/            React app (board, drag and drop, card panel), API client, Vitest tests
   e2e/            Playwright end-to-end test
 docker-compose.yml  db, api and web services for local development
+Dockerfile          production image: web app, API and MCP server in one container
 ```
 
 ## Database migrations

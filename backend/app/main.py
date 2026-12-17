@@ -2,21 +2,28 @@ import asyncio
 import logging
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager, suppress
+from pathlib import Path
 from typing import Annotated
 
 from fastapi import Depends, FastAPI, Response, status
 from fastapi.middleware.cors import CORSMiddleware
+from fastapi.staticfiles import StaticFiles
 from sqlalchemy import func, select, text
 from sqlalchemy.orm import Session
+from starlette.routing import Route
 
-from app import cards, rules
+from app import auth, cards, rules, views
+from app.auth import require_access
+from app.base_path import BasePathMiddleware
 from app.config import get_settings
 from app.db import SessionLocal, get_session
 from app.errors import ApiError, install_error_handlers
+from app.mcp_server import McpGate, build_mcp
 from app.models import DEFAULT_BOARD_ID, Board, BoardColumn, Card, Comment, Lane
 from app.schemas import BoardOut, CardSummary, ColumnOut, ErrorOut
 
 logger = logging.getLogger("app.overdue")
+startup_logger = logging.getLogger("app.startup")
 
 
 def check_overdue_once() -> list[str]:
@@ -36,9 +43,17 @@ async def overdue_loop(interval_seconds: float) -> None:
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
-    minutes = get_settings().overdue_check_minutes
+    settings = get_settings()
+    if not settings.auth_on:
+        startup_logger.warning("AUTH=off: anyone who can reach this server can change the board.")
+    elif not settings.board_password:
+        startup_logger.warning("BOARD_PASSWORD is not set, so nobody can sign in to the web app.")
+    if settings.auth_on and not settings.secret_key:
+        startup_logger.warning("SECRET_KEY is not set; restarting signs everyone out.")
+    minutes = settings.overdue_check_minutes
     task = asyncio.create_task(overdue_loop(minutes * 60)) if minutes > 0 else None
-    yield
+    async with mcp_gate.running():
+        yield
     if task is not None:
         task.cancel()
         with suppress(asyncio.CancelledError):
@@ -47,16 +62,24 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(
     title="UltraK API",
-    version="0.3.0",
+    version="0.4.0",
     lifespan=lifespan,
     description=(
         "A single-board kanban API. Errors return a stable `code` and a plain `message`. "
-        "Say who is acting with the `X-UltraK-Source` (web, api or claude) and "
-        "`X-UltraK-Actor` headers."
+        "Authenticate with `Authorization: Bearer <API token>` (scopes: read, write, "
+        "delete). Say who is acting with the `X-UltraK-Source` (web, api or claude) and "
+        "`X-UltraK-Actor` headers; a token's own source always wins. Claude can also use "
+        "the MCP server at `/mcp` with the same token."
     ),
 )
 install_error_handlers(app)
+app.include_router(auth.router)
+app.include_router(auth.tokens_router)
+app.include_router(views.router)
 app.include_router(cards.router)
+
+mcp_gate = McpGate(build_mcp(app))
+app.router.routes.append(Route("/mcp", endpoint=mcp_gate, methods=["GET", "POST", "DELETE"]))
 
 app.add_middleware(
     CORSMiddleware,
@@ -64,6 +87,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Outermost, so every route (API, /mcp, the web app) sees paths without the sub-path.
+app.add_middleware(BasePathMiddleware)
 
 SessionDep = Annotated[Session, Depends(get_session)]
 
@@ -82,6 +107,7 @@ def health(session: SessionDep, response: Response) -> dict[str, str]:
 @app.get(
     "/api/board",
     response_model=BoardOut,
+    dependencies=[Depends(require_access)],
     responses={404: {"model": ErrorOut, "description": "board_not_found"}},
 )
 def get_board(session: SessionDep) -> BoardOut:
@@ -119,3 +145,10 @@ def get_board(session: SessionDep) -> BoardOut:
             for col in BoardColumn
         ],
     )
+
+
+# The built web app, when present (the production image puts it in /app/static). Mounted
+# last so every /api route and /mcp win.
+_static = Path(get_settings().static_dir) if get_settings().static_dir else None
+if _static is not None and _static.is_dir():
+    app.mount("/", StaticFiles(directory=_static, html=True), name="web")
