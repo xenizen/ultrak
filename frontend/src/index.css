@@ -12,6 +12,8 @@
   --accent: #0969da;
   --border: #d0d7de;
   --quiet: #59636e;
+  --gold: #bf8700;
+  --on-time: #1a7f37;
 }
 
 body {
@@ -228,8 +230,66 @@ textarea {
   box-shadow: 0 8px 24px rgb(0 0 0 / 0.15);
 }
 
+.card.finished-early {
+  border: 2px solid var(--gold);
+}
+
+.card.finished-on-time {
+  border-color: var(--on-time);
+}
+
+/* Blocked wins over the finish outlines: it is the one that needs action. */
 .card.blocked {
   border: 2px solid var(--blocked);
+}
+
+/* A short sunburst glow when a card deploys early. Plays once. */
+.card.celebrate {
+  animation: sunburst 1.6s ease-out 1;
+}
+
+@keyframes sunburst {
+  0% {
+    box-shadow: 0 0 0 0 rgb(255 200 40 / 0.9);
+  }
+  35% {
+    box-shadow:
+      0 0 0 6px rgb(255 200 40 / 0.6),
+      0 0 28px 14px rgb(255 170 0 / 0.45);
+    transform: scale(1.03);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgb(255 200 40 / 0);
+    transform: scale(1);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .card.celebrate {
+    animation: none;
+  }
+}
+
+.chip {
+  border-radius: 999px;
+  padding: 0 6px;
+  background: #e4e7eb;
+  color: #1f2328;
+}
+
+.chip.overdue {
+  background: #ffebe9;
+  color: var(--blocked);
+  font-weight: 600;
+}
+
+.early-flag {
+  color: var(--gold);
+  font-weight: 600;
+}
+
+.on-time-flag {
+  color: var(--on-time);
 }
 
 .card-key {
@@ -413,6 +473,105 @@ textarea {
 
 .history li {
   font-size: 0.85rem;
+}
+
+.panel.blocked {
+  box-shadow: inset 0 0 0 3px var(--blocked);
+}
+
+.timeline dl {
+  margin: 0;
+  display: grid;
+  grid-template-columns: max-content 1fr;
+  gap: 4px 12px;
+  font-size: 0.85rem;
+  background: #f6f8fa;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  padding: 8px 12px;
+}
+
+.timeline dl > div {
+  display: contents;
+}
+
+.timeline dt {
+  color: var(--quiet);
+}
+
+.timeline dd {
+  margin: 0;
+}
+
+.timeline .empty dd {
+  color: var(--quiet);
+}
+
+.risk-history ol {
+  margin: 0;
+  padding-left: 18px;
+}
+
+.risk-history li {
+  font-size: 0.85rem;
+  margin-bottom: 6px;
+}
+
+.risk-history li p {
+  margin: 0;
+  white-space: pre-wrap;
+}
+
+.backdrop {
+  position: fixed;
+  inset: 0;
+  background: rgb(0 0 0 / 0.3);
+  display: grid;
+  place-items: center;
+  z-index: 20;
+}
+
+.dialog {
+  background: #fff;
+  border-radius: 8px;
+  padding: 16px 20px;
+  width: min(420px, calc(100vw - 32px));
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  box-shadow: 0 12px 32px rgb(0 0 0 / 0.2);
+}
+
+.dialog h2 {
+  margin: 0;
+  font-size: 1.05rem;
+}
+
+.dialog label {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.dialog textarea {
+  font: inherit;
+}
+
+.toast-area {
+  position: fixed;
+  bottom: 20px;
+  left: 50%;
+  transform: translateX(-50%);
+  z-index: 30;
+}
+
+.toast {
+  background: #1f2328;
+  color: #fff;
+  border: 2px solid var(--gold);
+  border-radius: 8px;
+  padding: 10px 16px;
+  box-shadow: 0 8px 24px rgb(0 0 0 / 0.2);
 }
 
 @media (max-width: 900px) {

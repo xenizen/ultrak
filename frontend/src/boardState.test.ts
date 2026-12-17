@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import type { Board, CardSummary } from './api'
-import { applyMove, cellId, dropTarget, parseCellId } from './boardState'
+import {
+  applyMove,
+  cellCards,
+  cellId,
+  dropTarget,
+  needsRiskReason,
+  parseCellId,
+} from './boardState'
 
 const card = (id: string, column: CardSummary['column'], position: number): CardSummary => ({
   id,
@@ -13,6 +20,8 @@ const card = (id: string, column: CardSummary['column'], position: number): Card
   blocked: false,
   when_days: 1,
   due_at: null,
+  finish: null,
+  days_early: null,
   deployed_at: null,
   version: 1,
   comment_count: 0,
@@ -68,6 +77,36 @@ describe('applyMove', () => {
     const before = board()
     applyMove(before, 'a', { column: 'deployed', lane: 'on_track' })
     expect(titles(before, 0)).toEqual(['a0', 'b1', 'c2'])
+  })
+})
+
+describe('risk lanes', () => {
+  it('lands a card moved from Risk into Deployed On Track, at the bottom', () => {
+    const risky = { ...card('r', 'working', 0), lane: 'risk' as const }
+    const deployed = card('d', 'deployed', 0)
+    const start: Board = {
+      id: 'b',
+      name: 'UltraK',
+      columns: [
+        { column: 'planning', lanes: { on_track: [], risk: [] } },
+        { column: 'working', lanes: { on_track: [], risk: [risky] } },
+        { column: 'reviewing', lanes: { on_track: [], risk: [] } },
+        { column: 'deployed', lanes: { on_track: [deployed], risk: [] } },
+      ],
+    }
+    const after = applyMove(start, 'r', { column: 'deployed', lane: 'risk', position: 0 })
+    expect(cellCards(after, 'deployed', 'on_track').map((c) => c.id)).toEqual(['d', 'r'])
+    expect(cellCards(after, 'deployed', 'risk')).toEqual([])
+  })
+
+  it('needs a reason only when entering Risk from On Track', () => {
+    const onTrack = { column: 'working' as const, lane: 'on_track' as const }
+    const risk = { column: 'working' as const, lane: 'risk' as const }
+    expect(needsRiskReason(onTrack, { column: 'working', lane: 'risk' })).toBe(true)
+    expect(needsRiskReason(onTrack, { column: 'deployed', lane: 'risk' })).toBe(true)
+    expect(needsRiskReason(risk, { column: 'reviewing', lane: 'risk' })).toBe(false)
+    expect(needsRiskReason(risk, { column: 'deployed', lane: 'risk' })).toBe(false)
+    expect(needsRiskReason(onTrack, { column: 'reviewing', lane: 'on_track' })).toBe(false)
   })
 })
 

@@ -11,6 +11,8 @@ import {
   type CardDetail,
   type CardFields,
 } from './api'
+import { countdown, formatDuration } from './time'
+import { useNow } from './useNow'
 
 const TEXT_FIELDS: { name: 'why' | 'what' | 'how' | 'however'; label: string; hint: string }[] = [
   { name: 'why', label: 'Why', hint: 'Reason for the work' },
@@ -59,7 +61,7 @@ export default function CardPanel({ cardId, onClose, onError }: CardPanelProps) 
   }, [onClose])
 
   return (
-    <aside className="panel" aria-label="Card detail">
+    <aside className={card?.blocked ? 'panel blocked' : 'panel'} aria-label="Card detail">
       <div className="panel-top">
         <span className="card-key">{card?.key}</span>
         <button type="button" className="secondary" onClick={onClose} aria-label="Close card">
@@ -83,6 +85,8 @@ export default function CardPanel({ cardId, onClose, onError }: CardPanelProps) 
             }}
             onError={onError}
           />
+          <Timeline card={card} />
+          <RiskHistory card={card} />
           <Notes card={card} />
           <History card={card} />
         </>
@@ -330,6 +334,80 @@ function History({ card }: { card: CardDetail }) {
             <span className="quiet">
               {' '}
               {m.actor || m.source}, <time dateTime={m.moved_at}>{formatTime(m.moved_at)}</time>
+            </span>
+          </li>
+        ))}
+      </ol>
+    </section>
+  )
+}
+
+const FINISH_LABELS = { early: 'early', on_time: 'on time', late: 'late' } as const
+
+/** The server-stamped times. Read only: nobody can edit them, not even through the API. */
+function Timeline({ card }: { card: CardDetail }) {
+  const now = useNow()
+  const chip = countdown(card, now)
+  const riskTook =
+    card.risk_marked_at && card.risk_ended_at
+      ? Date.parse(card.risk_ended_at) - Date.parse(card.risk_marked_at)
+      : null
+  const rows: [string, string | null, string?][] = [
+    ['Started working', card.working_started_at],
+    ['Due', card.due_at, chip?.label],
+    ['Left Planning', card.left_planning_at],
+    ['Left Working', card.left_working_at],
+    ['Left Reviewing', card.left_reviewing_at],
+    [
+      'Deployed',
+      card.deployed_at,
+      card.finish
+        ? card.finish === 'early'
+          ? `${card.days_early} day${card.days_early === 1 ? '' : 's'} early`
+          : FINISH_LABELS[card.finish]
+        : undefined,
+    ],
+    ['Left Deployed', card.left_deployed_at],
+    ['Risk marked', card.risk_marked_at],
+    [
+      'Risk ended',
+      card.risk_ended_at,
+      riskTook !== null && riskTook >= 0 ? `resolved in ${formatDuration(riskTook)}` : undefined,
+    ],
+  ]
+  return (
+    <section className="timeline" aria-label="Timeline">
+      <h3>Timeline</h3>
+      <dl>
+        {rows.map(([label, value, note]) => (
+          <div key={label} className={value ? '' : 'empty'}>
+            <dt>{label}</dt>
+            <dd>
+              {value ? <time dateTime={value}>{formatTime(value)}</time> : '—'}
+              {value && note && <span className="quiet"> · {note}</span>}
+            </dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
+function RiskHistory({ card }: { card: CardDetail }) {
+  if (card.risk_periods.length === 0) return null
+  return (
+    <section className="risk-history" aria-label="Risk history">
+      <h3>Risk history</h3>
+      <ol>
+        {[...card.risk_periods].reverse().map((p) => (
+          <li key={p.id}>
+            <p>{p.reason}</p>
+            <span className="quiet">
+              {p.source === 'auto' ? 'Automatic' : p.actor || 'Someone'},{' '}
+              <time dateTime={p.marked_at}>{formatTime(p.marked_at)}</time>
+              {p.ended_at
+                ? ` · resolved in ${formatDuration(Date.parse(p.ended_at) - Date.parse(p.marked_at))}`
+                : ' · open'}
             </span>
           </li>
         ))}

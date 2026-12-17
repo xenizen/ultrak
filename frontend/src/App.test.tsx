@@ -85,13 +85,139 @@ describe('App', () => {
 
     await user.selectOptions(
       await screen.findByLabelText(`Move ${card.key} to`),
-      'Reviewing · Risk',
+      'Reviewing · On Track',
     )
 
-    await waitFor(() => expect(cardIn('Reviewing, Risk', card.key)).toBeInTheDocument())
+    await waitFor(() => expect(cardIn('Reviewing, On Track', card.key)).toBeInTheDocument())
     expect(cardIn('Planning, On Track', card.key)).toBeNull()
     const move = api.requests.find((r) => r.path.endsWith('/move'))!
-    expect(move.body).toEqual({ column: 'reviewing', lane: 'risk', version: 1 })
+    expect(move.body).toEqual({ column: 'reviewing', lane: 'on_track', version: 1 })
+  })
+
+  it('asks why before moving a card into Risk, and Cancel cancels the move', async () => {
+    const user = userEvent.setup()
+    const card = makeCard({ title: 'Wobbly' })
+    const api = installFakeApi([card])
+    renderApp()
+    const menu = await screen.findByLabelText(`Move ${card.key} to`)
+
+    await user.selectOptions(menu, 'Working · Risk')
+    let dialog = screen.getByRole('dialog', { name: `Move ${card.key} to Working · Risk` })
+    expect(within(dialog).getByRole('button', { name: 'Save' })).toBeDisabled()
+    await user.click(within(dialog).getByRole('button', { name: 'Cancel' }))
+    expect(screen.queryByRole('dialog')).toBeNull()
+    expect(api.requests.some((r) => r.path.endsWith('/move'))).toBe(false)
+    expect(cardIn('Planning, On Track', card.key)).toBeInTheDocument()
+
+    await user.selectOptions(menu, 'Working · Risk')
+    dialog = screen.getByRole('dialog')
+    await user.type(within(dialog).getByLabelText('Why is it at risk?'), '  Waiting on design ')
+    await user.click(within(dialog).getByRole('button', { name: 'Save' }))
+
+    await waitFor(() => expect(cardIn('Working, Risk', card.key)).toBeInTheDocument())
+    const move = api.requests.find((r) => r.path.endsWith('/move'))!
+    expect(move.body).toEqual({
+      column: 'working',
+      lane: 'risk',
+      reason: 'Waiting on design',
+      version: 1,
+    })
+  })
+
+  it('moves within Risk without asking again', async () => {
+    const user = userEvent.setup()
+    const card = makeCard({ title: 'Still risky', column: 'working', lane: 'risk' })
+    installFakeApi([card])
+    renderApp()
+
+    await user.selectOptions(
+      await screen.findByLabelText(`Move ${card.key} to`),
+      'Reviewing · Risk',
+    )
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(cardIn('Reviewing, Risk', card.key)).toBeInTheDocument())
+  })
+
+  it('lands a card moved from Risk into Deployed On Track', async () => {
+    const user = userEvent.setup()
+    const card = makeCard({ title: 'Rescued', column: 'reviewing', lane: 'risk' })
+    installFakeApi([card])
+    renderApp()
+
+    await user.selectOptions(await screen.findByLabelText(`Move ${card.key} to`), 'Deployed · Risk')
+    expect(screen.queryByRole('dialog')).toBeNull()
+    await waitFor(() => expect(cardIn('Deployed, On Track', card.key)).toBeInTheDocument())
+  })
+
+  it('shows the countdown chip and finish outlines', async () => {
+    const day = 24 * 60 * 60 * 1000
+    const late = makeCard({
+      title: 'Late one',
+      column: 'working',
+      lane: 'risk',
+      due_at: new Date(Date.now() - 2 * day + 60_000).toISOString(),
+    })
+    const soon = makeCard({
+      title: 'Soon',
+      column: 'working',
+      due_at: new Date(Date.now() + 3 * day - 60_000).toISOString(),
+    })
+    const early = makeCard({
+      title: 'Quick',
+      column: 'deployed',
+      finish: 'early',
+      days_early: 2,
+      due_at: new Date(Date.now() + 2 * day).toISOString(),
+    })
+    const onTime = makeCard({
+      title: 'Steady',
+      column: 'deployed',
+      finish: 'on_time',
+      days_early: 0,
+    })
+    installFakeApi([late, soon, early, onTime])
+    renderApp()
+
+    const lateFace = await screen.findByRole('button', { name: `${late.key} Late one` })
+    expect(within(lateFace).getByText('2 days over')).toBeInTheDocument()
+    const soonFace = screen.getByRole('button', { name: `${soon.key} Soon` })
+    expect(within(soonFace).getByText('3 days left')).toBeInTheDocument()
+    const earlyFace = screen.getByRole('button', { name: `${early.key} Quick` })
+    expect(earlyFace).toHaveClass('finished-early')
+    expect(within(earlyFace).getByText('2d early')).toBeInTheDocument()
+    expect(within(earlyFace).queryByText(/left|over/)).toBeNull()
+    expect(screen.getByRole('button', { name: `${onTime.key} Steady` })).toHaveClass(
+      'finished-on-time',
+    )
+  })
+
+  it('celebrates a card that deploys early', async () => {
+    const user = userEvent.setup()
+    const card = makeCard({ title: 'Speedy', column: 'reviewing' })
+    const api = installFakeApi([card])
+    api.fail(`POST /api/cards/${card.id}/move`, () => {
+      Object.assign(api.cards.get(card.id)!, {
+        column: 'deployed',
+        finish: 'early',
+        days_early: 2,
+        version: 2,
+      })
+      return new Response(
+        JSON.stringify({ ...api.cards.get(card.id), early_finish: true, comment_count: 0 }),
+        { status: 200, headers: { 'Content-Type': 'application/json' } },
+      )
+    })
+    renderApp()
+
+    await user.selectOptions(
+      await screen.findByLabelText(`Move ${card.key} to`),
+      'Deployed · On Track',
+    )
+
+    expect(await screen.findByText(`${card.key} deployed 2 days early 🎉`)).toBeInTheDocument()
+    const face = screen.getByRole('button', { name: `${card.key} Speedy` })
+    expect(face).toHaveClass('celebrate')
+    await waitFor(() => expect(face).toHaveClass('finished-early'))
   })
 
   it('puts the card back and explains when a move is refused', async () => {
@@ -212,6 +338,48 @@ describe('App', () => {
 
     await waitFor(() => expect(screen.queryByText('Doomed')).toBeNull())
     expect(screen.queryByRole('complementary', { name: 'Card detail' })).toBeNull()
+  })
+
+  it('shows the stamped timeline, risk history and a red outline when blocked', async () => {
+    const user = userEvent.setup()
+    const card = makeCard({
+      title: 'Timed',
+      blocked: true,
+      column: 'reviewing',
+      working_started_at: '2026-12-01T09:00:00Z',
+      due_at: '2026-12-04T09:00:00Z',
+      left_planning_at: '2026-12-01T09:00:00Z',
+      left_working_at: '2026-12-02T09:00:00Z',
+      risk_marked_at: '2026-12-02T10:00:00Z',
+      risk_ended_at: '2026-12-04T10:00:00Z',
+      risk_periods: [
+        {
+          id: 'r1',
+          reason: 'Exceeded estimate of 3 days',
+          source: 'auto',
+          actor: 'UltraK',
+          marked_at: '2026-12-02T10:00:00Z',
+          ended_at: '2026-12-04T10:00:00Z',
+        },
+      ],
+    })
+    installFakeApi([card])
+    renderApp()
+
+    await user.click(await screen.findByRole('button', { name: 'Timed' }))
+    const panel = await screen.findByRole('complementary', { name: 'Card detail' })
+    await within(panel).findByDisplayValue('Timed')
+    expect(panel).toHaveClass('blocked')
+
+    const timeline = within(panel).getByRole('region', { name: 'Timeline' })
+    expect(within(timeline).getByText('Left Working')).toBeInTheDocument()
+    expect(within(timeline).getByText(/resolved in 2 days/)).toBeInTheDocument()
+    // Read only: the timeline has no inputs.
+    expect(within(timeline).queryByRole('textbox')).toBeNull()
+
+    const risks = within(panel).getByRole('region', { name: 'Risk history' })
+    expect(within(risks).getByText('Exceeded estimate of 3 days')).toBeInTheDocument()
+    expect(within(risks).getByText(/Automatic/)).toBeInTheDocument()
   })
 
   it('closes the panel with Escape', async () => {
