@@ -1,7 +1,7 @@
 import { vi } from 'vitest'
 import type { Board, CardDetail, CardSummary, Comment, MoveTarget } from '../api'
 import { COLUMNS, LANES } from '../api'
-import { applyMove, findCard } from '../boardState'
+import { applyMove, findCard, needsRiskReason } from '../boardState'
 
 export interface FakeRequest {
   method: string
@@ -32,6 +32,15 @@ export function makeCard(fields: Partial<CardDetail> & { title: string }): CardD
     position: 0,
     due_at: null,
     deployed_at: null,
+    finish: null,
+    days_early: null,
+    working_started_at: null,
+    left_planning_at: null,
+    left_working_at: null,
+    left_reviewing_at: null,
+    left_deployed_at: null,
+    risk_marked_at: null,
+    risk_ended_at: null,
     version: 1,
     comment_count: 0,
     board_id: 'board',
@@ -84,6 +93,8 @@ export function installFakeApi(initial: CardDetail[] = []) {
       when_days: c.when_days,
       due_at: c.due_at,
       deployed_at: c.deployed_at,
+      finish: c.finish,
+      days_early: c.days_early,
       version: c.version,
       comment_count: c.comments.length,
     }
@@ -140,6 +151,8 @@ export function installFakeApi(initial: CardDetail[] = []) {
       const { version, ...target } = body as MoveTarget & { version?: number }
       const refused = conflict(version)
       if (refused) return refused
+      if (needsRiskReason(card, target) && !target.reason?.trim())
+        return json({ code: 'risk_reason_required', message: 'Say why it is at risk.' }, 422)
       const after = applyMove(board(), card.id, target)
       for (const { lanes } of after.columns)
         for (const lane of LANES)
@@ -152,7 +165,7 @@ export function installFakeApi(initial: CardDetail[] = []) {
             })
           }
       card.version += 1
-      return json(summary(card))
+      return json({ ...summary(card), early_finish: false })
     }
     if (method === 'POST' && action === 'comments') {
       const comment: Comment = {

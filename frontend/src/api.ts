@@ -1,6 +1,8 @@
 export type BoardColumn = 'planning' | 'working' | 'reviewing' | 'deployed'
 export type Lane = 'on_track' | 'risk'
 export type ChangeSource = 'web' | 'api' | 'claude' | 'system'
+/** How a deployed card finished against its due date. */
+export type Finish = 'early' | 'on_time' | 'late'
 
 export interface CardSummary {
   id: string
@@ -12,8 +14,11 @@ export interface CardSummary {
   position: number
   blocked: boolean
   when_days: number
+  /** When the countdown ends: first entry to Working + when_days days. */
   due_at: string | null
   deployed_at: string | null
+  finish: Finish | null
+  days_early: number | null
   version: number
   comment_count: number
 }
@@ -44,7 +49,27 @@ export interface CardMove {
   actor: string
 }
 
-export interface CardDetail extends CardSummary {
+export interface RiskPeriod {
+  id: string
+  reason: string
+  source: 'manual' | 'auto'
+  actor: string
+  marked_at: string
+  ended_at: string | null
+}
+
+/** Times the server stamps. Nobody can edit them. */
+export interface CardTimes {
+  working_started_at: string | null
+  left_planning_at: string | null
+  left_working_at: string | null
+  left_reviewing_at: string | null
+  left_deployed_at: string | null
+  risk_marked_at: string | null
+  risk_ended_at: string | null
+}
+
+export interface CardDetail extends CardSummary, CardTimes {
   board_id: string
   why: string
   what: string
@@ -55,7 +80,12 @@ export interface CardDetail extends CardSummary {
   updated_at: string
   comments: Comment[]
   moves: CardMove[]
-  risk_periods: { id: string; reason: string; marked_at: string; ended_at: string | null }[]
+  risk_periods: RiskPeriod[]
+}
+
+/** The card after a move. early_finish is true when this move deployed it a day or more early. */
+export interface MoveResult extends CardSummary {
+  early_finish: boolean
 }
 
 /** The fields a person can edit on a card. */
@@ -74,6 +104,8 @@ export interface MoveTarget {
   column: BoardColumn
   lane: Lane
   position?: number
+  /** Why the card is at risk. Required for a move from On Track into Risk. */
+  reason?: string
 }
 
 export const COLUMNS: BoardColumn[] = ['planning', 'working', 'reviewing', 'deployed']
@@ -186,7 +218,7 @@ export function deleteCard(id: string, version: number): Promise<void> {
   )
 }
 
-export function moveCard(id: string, target: MoveTarget, version: number): Promise<CardSummary> {
+export function moveCard(id: string, target: MoveTarget, version: number): Promise<MoveResult> {
   return request(
     `/api/cards/${id}/move`,
     { method: 'POST', body: JSON.stringify({ ...target, version }) },

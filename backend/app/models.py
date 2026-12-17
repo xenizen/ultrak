@@ -1,8 +1,8 @@
 """Database schema for UltraK v1.
 
 Timestamps that the board rules depend on (column exits, risk periods, due dates)
-are written only by the server. They have no defaults here other than created_at
-and updated_at; Phase 3 fills them in through the move endpoint.
+are written only by the server, from app.clock, through the move endpoint and the
+overdue check in app.rules. They have no defaults here other than created_at and updated_at.
 
 Every change records its source (web, api, claude or system) and the actor who made it,
 so people and agents can see who changed what.
@@ -10,7 +10,7 @@ so people and agents can see who changed what.
 
 import enum
 import uuid
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from sqlalchemy import (
     CheckConstraint,
@@ -63,6 +63,14 @@ class ChangeSource(enum.StrEnum):
     api = "api"
     claude = "claude"
     system = "system"
+
+
+class Finish(enum.StrEnum):
+    """How a deployed card finished against its due date."""
+
+    early = "early"  # at least one whole day before the due date
+    on_time = "on_time"  # on or before the due date, less than a day early
+    late = "late"
 
 
 class RiskSource(enum.StrEnum):
@@ -175,6 +183,25 @@ class Card(Base):
     )
 
     board: Mapped[Board] = relationship(back_populates="cards")
+
+    @property
+    def finish(self) -> Finish | None:
+        """early, on_time or late for a card in Deployed that had a countdown, else None."""
+        if self.column != BoardColumn.deployed or self.deployed_at is None or self.due_at is None:
+            return None
+        if self.deployed_at > self.due_at:
+            return Finish.late
+        return Finish.early if self.days_early else Finish.on_time
+
+    @property
+    def days_early(self) -> int | None:
+        """Whole days between deploying and the due date, for a card that finished in time."""
+        if self.column != BoardColumn.deployed or self.deployed_at is None or self.due_at is None:
+            return None
+        if self.deployed_at > self.due_at:
+            return None
+        return (self.due_at - self.deployed_at) // timedelta(days=1)
+
     moves: Mapped[list["CardMove"]] = relationship(
         back_populates="card", cascade="all, delete-orphan", order_by="CardMove.moved_at"
     )

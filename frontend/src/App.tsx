@@ -1,7 +1,8 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
-import { useCallback, useState } from 'react'
+import { useCallback, useEffect, useState } from 'react'
 import BoardView from './BoardView'
 import CardPanel from './CardPanel'
+import RiskDialog from './RiskDialog'
 import {
   createCard,
   fetchBoard,
@@ -12,7 +13,13 @@ import {
   type CardSummary,
   type MoveTarget,
 } from './api'
-import { applyMove } from './boardState'
+import { applyMove, needsRiskReason } from './boardState'
+
+const CELEBRATION_MS = 2400
+const TOAST_MS = 5000
+
+const deployedEarly = (key: string, n: number) =>
+  `${key} deployed ${n} day${n === 1 ? '' : 's'} early 🎉`
 
 export default function App() {
   const queryClient = useQueryClient()
@@ -20,6 +27,23 @@ export default function App() {
   const [openCardId, setOpenCardId] = useState<string | null>(null)
   const [notice, setNotice] = useState<string | null>(null)
   const [actor, setActor] = useState(getActorName)
+  const [pendingRisk, setPendingRisk] = useState<{ card: CardSummary; target: MoveTarget } | null>(
+    null,
+  )
+  const [toast, setToast] = useState<string | null>(null)
+  const [celebrating, setCelebrating] = useState<string | null>(null)
+
+  useEffect(() => {
+    if (!toast) return
+    const timer = setTimeout(() => setToast(null), TOAST_MS)
+    return () => clearTimeout(timer)
+  }, [toast])
+
+  useEffect(() => {
+    if (!celebrating) return
+    const timer = setTimeout(() => setCelebrating(null), CELEBRATION_MS)
+    return () => clearTimeout(timer)
+  }, [celebrating])
 
   // Moves feel instant: the card moves at once and rolls back if the server refuses.
   const move = useMutation({
@@ -30,6 +54,12 @@ export default function App() {
       const previous = queryClient.getQueryData<Board>(['board'])
       if (previous) queryClient.setQueryData(['board'], applyMove(previous, card.id, target))
       return { previous }
+    },
+    onSuccess: (moved) => {
+      if (moved.early_finish && moved.days_early) {
+        setToast(deployedEarly(moved.key, moved.days_early))
+        setCelebrating(moved.id)
+      }
     },
     onError: (err, { card }, context) => {
       if (context?.previous) queryClient.setQueryData(['board'], context.previous)
@@ -51,11 +81,16 @@ export default function App() {
   })
 
   const { mutate: mutateMove } = move
+  // A move from On Track into Risk asks for a reason first; cancelling cancels the move.
   const handleMove = useCallback(
-    (card: CardSummary, target: MoveTarget) => mutateMove({ card, target }),
+    (card: CardSummary, target: MoveTarget) => {
+      if (needsRiskReason(card, target) && !target.reason) setPendingRisk({ card, target })
+      else mutateMove({ card, target })
+    },
     [mutateMove],
   )
   const closePanel = useCallback(() => setOpenCardId(null), [])
+  const cancelRisk = useCallback(() => setPendingRisk(null), [])
 
   if (isPending) return <p className="status">Loading board…</p>
   if (error) return <p className="status error">{error.message}</p>
@@ -88,6 +123,7 @@ export default function App() {
         )}
         <BoardView
           board={board}
+          celebrating={celebrating}
           onMove={handleMove}
           onOpen={setOpenCardId}
           onCreate={(title) => create.mutateAsync(title)}
@@ -96,6 +132,20 @@ export default function App() {
       {openCardId && (
         <CardPanel key={openCardId} cardId={openCardId} onClose={closePanel} onError={setNotice} />
       )}
+      {pendingRisk && (
+        <RiskDialog
+          card={pendingRisk.card}
+          target={pendingRisk.target}
+          onCancel={cancelRisk}
+          onSave={(reason) => {
+            mutateMove({ card: pendingRisk.card, target: { ...pendingRisk.target, reason } })
+            setPendingRisk(null)
+          }}
+        />
+      )}
+      <div className="toast-area" role="status" aria-live="polite">
+        {toast && <div className="toast">{toast}</div>}
+      </div>
     </div>
   )
 }

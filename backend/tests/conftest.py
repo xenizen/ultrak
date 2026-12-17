@@ -6,6 +6,7 @@ prove that the migrations work from an empty database and back.
 """
 
 from collections.abc import Iterator
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -15,6 +16,7 @@ from fastapi.testclient import TestClient
 from sqlalchemy import delete
 from sqlalchemy.orm import Session
 
+from app import clock
 from app.db import SessionLocal
 from app.main import app
 from app.models import Card
@@ -46,3 +48,22 @@ def session() -> Iterator[Session]:
 def client() -> Iterator[TestClient]:
     with TestClient(app) as c:
         yield c
+
+
+class FakeClock:
+    """A frozen server clock that tests move forward by hand."""
+
+    def __init__(self, start: datetime) -> None:
+        self.now = start
+        clock.set_now(start)
+
+    def advance(self, **delta: float) -> datetime:
+        self.now += timedelta(**delta)
+        clock.set_now(self.now)
+        return self.now
+
+
+@pytest.fixture
+def fake_clock() -> Iterator[FakeClock]:
+    yield FakeClock(datetime(2026, 12, 1, 9, 0, tzinfo=UTC))
+    clock.set_now(None)

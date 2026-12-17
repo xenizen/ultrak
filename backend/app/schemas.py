@@ -4,7 +4,7 @@ from typing import Annotated
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints
 
-from app.models import BoardColumn, ChangeSource, Lane, RiskSource
+from app.models import BoardColumn, ChangeSource, Finish, Lane, RiskSource
 
 Title = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
 ShortText = Annotated[str, StringConstraints(strip_whitespace=True, max_length=200)]
@@ -56,7 +56,11 @@ class CardUpdate(BaseModel):
 
 
 class MoveRequest(BaseModel):
-    """Move a card to a cell (column and lane) and a place in that cell."""
+    """Move a card to a cell (column and lane) and a place in that cell.
+
+    A move from On Track into Risk needs a reason. Reaching Deployed ends a risk, so a card
+    moved from Risk into Deployed lands in Deployed, On Track.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -65,6 +69,13 @@ class MoveRequest(BaseModel):
     position: Annotated[
         int | None,
         Field(ge=0, description="Index in the target cell, 0 at the top. Omit for the bottom."),
+    ] = None
+    reason: Annotated[
+        str | None,
+        Field(
+            max_length=500,
+            description="Why the card is at risk. Required when moving from On Track into Risk.",
+        ),
     ] = None
     version: Version | None = None
 
@@ -97,8 +108,15 @@ class CardSummary(BaseModel):
     position: int
     blocked: bool
     when_days: int
-    due_at: datetime | None
+    due_at: datetime | None = Field(
+        description="When the countdown ends: first entry to Working + when_days days"
+    )
     deployed_at: datetime | None
+    finish: Finish | None = Field(
+        description="For a card in Deployed with a countdown: early (a day or more before "
+        "the due date), on_time or late"
+    )
+    days_early: int | None = Field(description="Whole days deployed before the due date")
     version: int
     comment_count: int = 0
 
@@ -132,6 +150,13 @@ class CardOut(CardSummary):
     risk_ended_at: datetime | None
     created_at: datetime
     updated_at: datetime
+
+
+class MoveResult(CardOut):
+    """The moved card. early_finish is true when this move deployed it a day or more early,
+    so the board can celebrate."""
+
+    early_finish: bool = False
 
 
 class CommentOut(BaseModel):

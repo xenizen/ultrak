@@ -20,6 +20,8 @@ import {
 } from '@dnd-kit/sortable'
 import { CSS } from '@dnd-kit/utilities'
 import {
+  createContext,
+  useContext,
   useState,
   type FormEvent,
   type KeyboardEvent,
@@ -38,9 +40,13 @@ import {
   type MoveTarget,
 } from './api'
 import { cellId, dropTarget, findCard, parseCellId } from './boardState'
+import { countdown } from './time'
+import { useNow } from './useNow'
 
 interface BoardViewProps {
   board: Board
+  /** Id of a card that just deployed early: it plays the sunburst once. */
+  celebrating?: string | null
   onMove: (card: CardSummary, target: MoveTarget) => void
   onOpen: (cardId: string) => void
   onCreate: (title: string) => Promise<unknown>
@@ -64,8 +70,18 @@ const stopDragKeys = (event: KeyboardEvent) => {
   if (event.key === 'Enter' || event.key === ' ') event.stopPropagation()
 }
 
-export default function BoardView({ board, onMove, onOpen, onCreate }: BoardViewProps) {
+// The time the countdown chips are measured against. Ticks every minute.
+const NowContext = createContext(Date.now())
+
+export default function BoardView({
+  board,
+  celebrating = null,
+  onMove,
+  onOpen,
+  onCreate,
+}: BoardViewProps) {
   const [activeId, setActiveId] = useState<string | null>(null)
+  const now = useNow()
   const sensors = useSensors(
     // A small distance lets a click open the card instead of starting a drag.
     useSensor(PointerSensor, { activationConstraint: { distance: 5 } }),
@@ -84,44 +100,52 @@ export default function BoardView({ board, onMove, onOpen, onCreate }: BoardView
   const activeCard = activeId ? findCard(board, activeId)?.card : undefined
 
   return (
-    <DndContext
-      sensors={sensors}
-      collisionDetection={collisionDetection}
-      onDragStart={handleDragStart}
-      onDragEnd={handleDragEnd}
-      onDragCancel={() => setActiveId(null)}
-      accessibility={{ announcements: announcementsFor(board), screenReaderInstructions }}
-    >
-      <div className="board" role="grid" aria-label={`${board.name} board`}>
-        <div className="lane-row" role="row">
-          <div className="corner" />
-          {board.columns.map(({ column, lanes }) => (
-            <div key={column} className="column-header" role="columnheader">
-              {COLUMN_LABELS[column]}
-              <span className="count">{lanes.on_track.length + lanes.risk.length}</span>
+    <NowContext.Provider value={now}>
+      <DndContext
+        sensors={sensors}
+        collisionDetection={collisionDetection}
+        onDragStart={handleDragStart}
+        onDragEnd={handleDragEnd}
+        onDragCancel={() => setActiveId(null)}
+        accessibility={{ announcements: announcementsFor(board), screenReaderInstructions }}
+      >
+        <div className="board" role="grid" aria-label={`${board.name} board`}>
+          <div className="lane-row" role="row">
+            <div className="corner" />
+            {board.columns.map(({ column, lanes }) => (
+              <div key={column} className="column-header" role="columnheader">
+                {COLUMN_LABELS[column]}
+                <span className="count">{lanes.on_track.length + lanes.risk.length}</span>
+              </div>
+            ))}
+          </div>
+          {LANES.map((lane) => (
+            <div key={lane} className="lane-row" role="row">
+              <div className="lane-header" role="rowheader">
+                {LANE_LABELS[lane]}
+              </div>
+              {board.columns.map(({ column, lanes }) => (
+                <Cell key={column} column={column} lane={lane} cards={lanes[lane]}>
+                  {lanes[lane].map((card) => (
+                    <SortableCard
+                      key={card.id}
+                      card={card}
+                      celebrating={card.id === celebrating}
+                      onMove={onMove}
+                      onOpen={onOpen}
+                    />
+                  ))}
+                  {column === 'planning' && lane === 'on_track' && (
+                    <NewCardForm onCreate={onCreate} />
+                  )}
+                </Cell>
+              ))}
             </div>
           ))}
         </div>
-        {LANES.map((lane) => (
-          <div key={lane} className="lane-row" role="row">
-            <div className="lane-header" role="rowheader">
-              {LANE_LABELS[lane]}
-            </div>
-            {board.columns.map(({ column, lanes }) => (
-              <Cell key={column} column={column} lane={lane} cards={lanes[lane]}>
-                {lanes[lane].map((card) => (
-                  <SortableCard key={card.id} card={card} onMove={onMove} onOpen={onOpen} />
-                ))}
-                {column === 'planning' && lane === 'on_track' && (
-                  <NewCardForm onCreate={onCreate} />
-                )}
-              </Cell>
-            ))}
-          </div>
-        ))}
-      </div>
-      <DragOverlay>{activeCard ? <CardFace card={activeCard} overlay /> : null}</DragOverlay>
-    </DndContext>
+        <DragOverlay>{activeCard ? <CardFace card={activeCard} overlay /> : null}</DragOverlay>
+      </DndContext>
+    </NowContext.Provider>
   )
 }
 
@@ -157,12 +181,27 @@ function Cell({
   )
 }
 
+/** Outline classes: red for Blocked, gold for an early finish, plus the one-time glow. */
+function cardClasses(card: CardSummary, extra: string[] = []): string {
+  return [
+    'card',
+    card.blocked && 'blocked',
+    card.finish === 'early' && 'finished-early',
+    card.finish === 'on_time' && 'finished-on-time',
+    ...extra,
+  ]
+    .filter(Boolean)
+    .join(' ')
+}
+
 function SortableCard({
   card,
+  celebrating,
   onMove,
   onOpen,
 }: {
   card: CardSummary
+  celebrating: boolean
   onMove: BoardViewProps['onMove']
   onOpen: BoardViewProps['onOpen']
 }) {
@@ -173,7 +212,7 @@ function SortableCard({
     <article
       ref={setNodeRef}
       style={{ transform: CSS.Translate.toString(transform), transition }}
-      className={`card${card.blocked ? ' blocked' : ''}${isDragging ? ' dragging' : ''}`}
+      className={cardClasses(card, [isDragging ? 'dragging' : '', celebrating ? 'celebrate' : ''])}
       data-card-key={card.key}
       {...attributes}
       aria-roledescription="draggable card"
@@ -195,6 +234,8 @@ function CardFace({
   onOpen?: () => void
   overlay?: boolean
 }) {
+  const now = useContext(NowContext)
+  const chip = countdown(card, now)
   const body = (
     <>
       <span className="card-key">{card.key}</span>
@@ -207,6 +248,24 @@ function CardFace({
       )}
       <span className="card-meta">
         {card.hero && <span className="hero">{card.hero}</span>}
+        {chip && (
+          <span
+            className={`chip${chip.overdue ? ' overdue' : ''}`}
+            title={`Due ${new Date(card.due_at!).toLocaleString()}`}
+          >
+            <span aria-hidden="true">{chip.overdue ? '⏰' : '⏳'}</span> {chip.label}
+          </span>
+        )}
+        {card.finish === 'early' && (
+          <span className="flag early-flag">
+            <span aria-hidden="true">★</span> {card.days_early}d early
+          </span>
+        )}
+        {card.finish === 'on_time' && (
+          <span className="flag on-time-flag">
+            <span aria-hidden="true">✓</span> On time
+          </span>
+        )}
         {card.blocked && (
           <span className="flag blocked-flag" title="Blocked">
             <span aria-hidden="true">⛔</span> Blocked
@@ -221,7 +280,7 @@ function CardFace({
       </span>
     </>
   )
-  return overlay ? <article className="card overlay">{body}</article> : body
+  return overlay ? <article className={cardClasses(card, ['overlay'])}>{body}</article> : body
 }
 
 function MoveToMenu({ card, onMove }: { card: CardSummary; onMove: BoardViewProps['onMove'] }) {

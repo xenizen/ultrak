@@ -236,7 +236,7 @@ def test_move_to_another_column_records_history(client: TestClient) -> None:
 def test_move_between_lanes_and_backwards(client: TestClient) -> None:
     card = create(client, "Wanderer")
     move(client, card, "reviewing")
-    move(client, card, "reviewing", "risk")
+    move(client, card, "reviewing", "risk", reason="Waiting on a review")
     move(client, card, "working", "on_track")
     history = client.get(f"/api/cards/{card['id']}").json()["moves"]
     assert [(m["to_column"], m["to_lane"]) for m in history] == [
@@ -292,6 +292,8 @@ def test_positions_stay_contiguous_after_many_moves(client: TestClient) -> None:
     ]
     for index, column, lane, position in plan:
         extra = {} if position is None else {"position": position}
+        if lane == "risk":
+            extra["reason"] = "Testing"
         move(client, cards[index], column, lane, **extra)
 
     board = client.get("/api/board").json()

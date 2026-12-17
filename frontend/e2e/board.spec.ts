@@ -1,6 +1,7 @@
 import { expect, test, type Locator, type Page } from '@playwright/test'
 
 // Phase 2 gate: a card can be created, edited and dragged end to end.
+// Phase 3: the countdown starts in Working, and moving into Risk asks for a reason.
 
 const cell = (page: Page, name: string) => page.getByRole('gridcell', { name, exact: true })
 
@@ -47,9 +48,16 @@ test('create, edit, drag and move a card', async ({ page, request }) => {
   // Drag from Planning to Working
   await drag(page, card, cell(page, 'Working, On Track'))
   await expect(cell(page, 'Working, On Track').locator(card)).toBeVisible()
+  await expect(card).toContainText('3 days left')
 
-  // Drag into the Risk lane
+  // Drag into the Risk lane: a reason is required, and Cancel cancels the move.
   await drag(page, card, cell(page, 'Working, Risk'))
+  const dialog = page.getByRole('dialog')
+  await dialog.getByRole('button', { name: 'Cancel' }).click()
+  await expect(cell(page, 'Working, On Track').locator(card)).toBeVisible()
+  await drag(page, card, cell(page, 'Working, Risk'))
+  await dialog.getByLabel('Why is it at risk?').fill('Waiting on review')
+  await dialog.getByRole('button', { name: 'Save' }).click()
   await expect(cell(page, 'Working, Risk').locator(`[data-card-key="${key}"]`)).toBeVisible()
 
   // Move to menu
@@ -65,6 +73,9 @@ test('create, edit, drag and move a card', async ({ page, request }) => {
   const history = panel.getByRole('region', { name: 'Move history' })
   await expect(history.getByRole('listitem')).toHaveCount(3)
   await expect(history).toContainText('Playwright')
+  const risks = panel.getByRole('region', { name: 'Risk history' })
+  await expect(risks).toContainText('Waiting on review')
+  await expect(panel.getByRole('region', { name: 'Timeline' })).toContainText('resolved in')
 
   // Clean up so the test can run again on the same database.
   const id = (await request.get('/api/board').then((r) => r.json())).columns

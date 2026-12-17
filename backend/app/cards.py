@@ -1,20 +1,22 @@
 """Card endpoints: create, read, edit, delete, move and comment.
 
-Writes that touch positions lock the board row first, so two moves at the same moment
-are applied one after the other and positions in each cell stay 0, 1, 2, ... without gaps.
+Writes that touch positions lock the board row first (see app.positions). Moves and
+estimate changes go through the time and risk rules in app.rules.
 """
 
 import uuid
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, Query, Response, status
-from sqlalchemy import func, select, update
+from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
+from app import clock, rules
 from app.actor import ActorDep
 from app.db import get_session
 from app.errors import ApiError, card_not_found
-from app.models import DEFAULT_BOARD_ID, Board, BoardColumn, Card, CardMove, Comment, Lane
+from app.models import BoardColumn, Card, Comment, Lane
+from app.positions import cell_size, lock_board, shift_positions
 from app.schemas import (
     CardCreate,
     CardDetail,
@@ -24,6 +26,7 @@ from app.schemas import (
     CommentOut,
     ErrorOut,
     MoveRequest,
+    MoveResult,
 )
 
 SessionDep = Annotated[Session, Depends(get_session)]
@@ -33,21 +36,18 @@ router = APIRouter(
     tags=["cards"],
     responses={
         404: {"model": ErrorOut, "description": "card_not_found"},
-        422: {"model": ErrorOut, "description": "validation_error or field_not_editable"},
+        422: {
+            "model": ErrorOut,
+            "description": "validation_error, field_not_editable or risk_reason_required",
+        },
     },
 )
 
 CONFLICT = {409: {"model": ErrorOut, "description": "version_conflict"}}
+MOVE_CONFLICT = {409: {"model": ErrorOut, "description": "version_conflict or still_overdue"}}
 
 
 # ---------- helpers ----------
-
-
-def lock_board(session: Session, board_id: uuid.UUID = DEFAULT_BOARD_ID) -> Board:
-    board = session.scalar(select(Board).where(Board.id == board_id).with_for_update())
-    if board is None:
-        raise ApiError(404, "board_not_found", "The board does not exist. Run the migrations.")
-    return board
 
 
 def get_card_for_update(session: Session, card_id: uuid.UUID) -> Card:
@@ -76,44 +76,6 @@ def card_out(session: Session, card: Card) -> CardOut:
     out = CardOut.model_validate(card)
     out.comment_count = comment_count(session, card.id)
     return out
-
-
-def cell_size(session: Session, board_id: uuid.UUID, column: BoardColumn, lane: Lane) -> int:
-    return (
-        session.scalar(
-            select(func.count()).where(
-                Card.board_id == board_id, Card.column == column, Card.lane == lane
-            )
-        )
-        or 0
-    )
-
-
-def shift_positions(
-    session: Session,
-    board_id: uuid.UUID,
-    column: BoardColumn,
-    lane: Lane,
-    *,
-    from_position: int,
-    by: int,
-    exclude: uuid.UUID | None = None,
-) -> None:
-    """Add `by` to the position of every card in a cell at or below `from_position`."""
-    stmt = (
-        update(Card)
-        .where(
-            Card.board_id == board_id,
-            Card.column == column,
-            Card.lane == lane,
-            Card.position >= from_position,
-        )
-        .values(position=Card.position + by)
-        .execution_options(synchronize_session=False)
-    )
-    if exclude is not None:
-        stmt = stmt.where(Card.id != exclude)
-    session.execute(stmt)
 
 
 # ---------- endpoints ----------
@@ -158,19 +120,23 @@ def get_card(card_id: uuid.UUID, session: SessionDep) -> CardDetail:
 
 @router.patch("/{card_id}", responses=CONFLICT)
 def update_card(
-    card_id: uuid.UUID, payload: CardUpdate, session: SessionDep, _actor: ActorDep
+    card_id: uuid.UUID, payload: CardUpdate, session: SessionDep, actor: ActorDep
 ) -> CardOut:
     """Edit title, hero, why, what, how, when_days, however or blocked.
 
     Send the card's version to make sure you are not overwriting a newer change.
+    Changing when_days after the countdown started moves the due date and adds a note.
     """
     card = get_card_for_update(session, card_id)
     check_version(card, payload.version)
     changes = payload.model_dump(exclude_unset=True, exclude={"version"})
     changes = {k: v for k, v in changes.items() if v is not None and getattr(card, k) != v}
     if changes:
+        old_days = card.when_days
         for field, value in changes.items():
             setattr(card, field, value)
+        if "when_days" in changes:
+            rules.change_estimate(session, card, old_days, source=actor.source, actor=actor.name)
         card.version += 1
         session.commit()
         session.refresh(card)
@@ -198,59 +164,71 @@ def delete_card(
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
 
-@router.post("/{card_id}/move", responses=CONFLICT)
+@router.post("/{card_id}/move", responses=MOVE_CONFLICT)
 def move_card(
     card_id: uuid.UUID, payload: MoveRequest, session: SessionDep, actor: ActorDep
-) -> CardOut:
+) -> MoveResult:
     """Move a card to any column and lane, and a place within that cell.
 
-    A change of column or lane is recorded in the card's move history. Reordering
-    inside the same cell only changes positions.
+    The server stamps every time the move affects: column exits, the start of the
+    countdown, deployed_at, and the start or end of a risk period.
+
+    - A move from On Track into Risk needs a `reason` (422 risk_reason_required).
+    - A card past its due date cannot leave Risk for On Track until its estimate is
+      extended or it reaches Deployed (409 still_overdue).
+    - Reaching Deployed ends a risk, so a card moved from Risk into Deployed lands On Track.
+    - `early_finish` is true when this move deployed the card a day or more early.
+
+    Reordering inside the same cell only changes positions.
     """
     board = lock_board(session)
     card = get_card_for_update(session, card_id)
     check_version(card, payload.version)
+    now = clock.now()
+
+    column = payload.column
+    lane = rules.landing_lane(card, column, payload.lane)
+    reason = rules.check_move_allowed(card, column, lane, payload.reason, now)
 
     from_column, from_lane, from_position = card.column, card.lane, card.position
-    same_cell = (payload.column, payload.lane) == (from_column, from_lane)
+    same_cell = (column, lane) == (from_column, from_lane)
 
     # Close the gap the card leaves behind, then open one where it lands.
     shift_positions(
         session, board.id, from_column, from_lane, from_position=from_position + 1, by=-1
     )
-    others = cell_size(session, board.id, payload.column, payload.lane) - (1 if same_cell else 0)
-    position = others if payload.position is None else min(payload.position, others)
+    others = cell_size(session, board.id, column, lane) - (1 if same_cell else 0)
+    # A redirected move (Risk into Deployed lands On Track) goes to the bottom of that cell.
+    wanted = payload.position if lane == payload.lane else None
+    position = others if wanted is None else min(wanted, others)
 
     if same_cell and position == from_position:
         session.rollback()
-        return card_out(session, card)
+        return move_result(session, card, early_finish=False)
 
-    shift_positions(
+    shift_positions(session, board.id, column, lane, from_position=position, by=1, exclude=card.id)
+    card.position = position
+    early = rules.apply_transition(
         session,
-        board.id,
-        payload.column,
-        payload.lane,
-        from_position=position,
-        by=1,
-        exclude=card.id,
+        card,
+        column,
+        lane,
+        now=now,
+        source=actor.source,
+        actor=actor.name,
+        reason=reason,
     )
-    card.column, card.lane, card.position = payload.column, payload.lane, position
     card.version += 1
-    if not same_cell:
-        session.add(
-            CardMove(
-                card_id=card.id,
-                from_column=from_column,
-                to_column=payload.column,
-                from_lane=from_lane,
-                to_lane=payload.lane,
-                source=actor.source,
-                actor=actor.name,
-            )
-        )
     session.commit()
     session.refresh(card)
-    return card_out(session, card)
+    return move_result(session, card, early_finish=early)
+
+
+def move_result(session: Session, card: Card, *, early_finish: bool) -> MoveResult:
+    out = MoveResult.model_validate(card)
+    out.comment_count = comment_count(session, card.id)
+    out.early_finish = early_finish
+    return out
 
 
 @router.post("/{card_id}/comments", status_code=status.HTTP_201_CREATED)
@@ -266,6 +244,7 @@ def add_comment(
         author=payload.author or actor.name,
         source=actor.source,
         actor=actor.name,
+        created_at=clock.now(),
     )
     session.add(comment)
     session.commit()
