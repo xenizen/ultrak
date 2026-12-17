@@ -165,7 +165,7 @@ deploy/cpanel/deploy.sh
 
 The first run creates the Python app, the database and a private `.env` with generated
 secrets, and saves the board password to `~/ultrak-board-password.txt`. After a change
-to the backend's dependencies, run `uv export --no-dev --no-hashes --no-emit-project -o
+to the backend's dependencies, run `uv export --no-dev --no-hashes --no-emit-project --no-header -o
 requirements.txt` in `backend/` (CI checks it).
 
 ## API

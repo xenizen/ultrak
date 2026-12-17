@@ -39,7 +39,7 @@ jobs:
           uv run ruff format --check .
       - name: requirements.txt matches uv.lock (used by the cPanel deploy)
         run: |
-          uv export --no-dev --no-hashes --no-emit-project -q -o /tmp/requirements.txt
+          uv export --no-dev --no-hashes --no-emit-project --no-header -q -o /tmp/requirements.txt
           diff requirements.txt /tmp/requirements.txt
       - name: Migrations match the models
         run: |
