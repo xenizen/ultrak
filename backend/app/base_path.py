@@ -21,7 +21,9 @@ class BasePathMiddleware:
             await self.app(scope, receive, send)
             return
         path: str = scope["path"]
-        if path == base and scope["type"] == "http":
+        # "" is what a WSGI server such as Passenger passes when it already stripped
+        # the prefix from a request for /ultrak.
+        if path in (base, "") and scope["type"] == "http":
             query = scope.get("query_string", b"")
             location = f"{base}/" + (f"?{query.decode('latin-1')}" if query else "")
             await send(

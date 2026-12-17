@@ -1,4 +1,5 @@
 from functools import lru_cache
+from pathlib import Path
 from typing import Literal
 
 from pydantic import field_validator
@@ -8,7 +9,10 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 class Settings(BaseSettings):
     """App settings, read from environment variables (or a local .env file)."""
 
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # .env in the working directory, or beside the app (for Passenger and cron).
+    model_config = SettingsConfigDict(
+        env_file=(Path(__file__).resolve().parent.parent / ".env", ".env"), extra="ignore"
+    )
 
     database_url: str = "postgresql+psycopg://ultrak:ultrak@localhost:5432/ultrak"
     cors_origins: list[str] = ["http://localhost:5173"]

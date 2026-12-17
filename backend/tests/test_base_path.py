@@ -64,3 +64,28 @@ def test_cookie_path_follows_the_base_path(client: TestClient, base_path) -> Non
         assert "Path=/ultrak" in response.headers["set-cookie"]
     finally:
         settings.auth, settings.board_password, settings.cookie_secure = saved
+
+
+@pytest.mark.usefixtures("base_path")
+def test_empty_path_from_a_stripping_proxy_redirects(client: TestClient) -> None:
+    from app.base_path import BasePathMiddleware
+
+    sent: list[dict] = []
+
+    async def send(message):
+        sent.append(message)
+
+    async def receive():
+        return {"type": "http.request"}
+
+    import asyncio
+
+    asyncio.run(
+        BasePathMiddleware(None)(  # type: ignore[arg-type]
+            {"type": "http", "path": "", "root_path": "/ultrak", "query_string": b""},
+            receive,
+            send,
+        )
+    )
+    assert sent[0]["status"] == 308
+    assert dict(sent[0]["headers"])[b"location"] == b"/ultrak/"

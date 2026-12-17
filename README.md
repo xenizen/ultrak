@@ -151,6 +151,23 @@ docker build -t ultrak .
 docker run -p 8000:8000 -e DATABASE_URL=... -e BOARD_PASSWORD=... -e SECRET_KEY=... ultrak
 ```
 
+### cPanel hosting (the live board)
+
+The live board runs at https://www.enochmgmt.com/ultrak/ on a cPanel account, as a
+Python app behind Phusion Passenger (WSGI). `passenger_wsgi.py` wraps the app with
+a2wsgi and runs its startup, and cron runs `python -m app.overdue` every 15 minutes
+because Passenger stops idle workers. To deploy, from a checkout on a computer with the
+SSH key:
+
+```sh
+deploy/cpanel/deploy.sh
+```
+
+The first run creates the Python app, the database and a private `.env` with generated
+secrets, and saves the board password to `~/ultrak-board-password.txt`. After a change
+to the backend's dependencies, run `uv export --no-dev --no-hashes --no-emit-project -o
+requirements.txt` in `backend/` (CI checks it).
+
 ## API
 
 Interactive docs are at `/docs`. The main calls:
