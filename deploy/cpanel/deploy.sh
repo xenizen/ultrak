@@ -54,19 +54,23 @@ APP_ROOT=$1 PYTHON_VERSION=$2 PUBLIC_URL=$3 APP_URI=$4
 cd "$HOME/$APP_ROOT"
 PREFIX=$(whoami | cut -c1-8)
 DB="${PREFIX}_ultrak"
+# cPanel refuses a database user with the same name as its database.
+DB_USER="${DB}u"
 
 if [ ! -f .env ]; then
   umask 077
   db_password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(24))')
-  uapi --output=json Postgresql create_database name="$DB" | grep -q '"status":1' \
-    || { echo "Could not create database $DB" >&2; exit 1; }
-  uapi --output=json Postgresql create_user name="$DB" password="$db_password" \
-    | grep -q '"status":1' || { echo "Could not create user $DB" >&2; exit 1; }
-  uapi --output=json Postgresql grant_all_privileges user="$DB" database="$DB" \
-    | grep -q '"status":1' || { echo "Could not grant $DB" >&2; exit 1; }
+  if ! uapi --output=json Postgresql list_databases | grep -q "\"database\":\"$DB\""; then
+    uapi --output=json Postgresql create_database name="$DB" | grep -q '"status":1' \
+      || { echo "Could not create database $DB" >&2; exit 1; }
+  fi
+  uapi --output=json Postgresql create_user name="$DB_USER" password="$db_password" \
+    | grep -q '"status":1' || { echo "Could not create user $DB_USER" >&2; exit 1; }
+  uapi --output=json Postgresql grant_all_privileges user="$DB_USER" database="$DB" \
+    | grep -q '"status":1' || { echo "Could not grant $DB_USER" >&2; exit 1; }
   board_password=$(python3 -c 'import secrets; print(secrets.token_urlsafe(12))')
   cat > .env <<ENV
-DATABASE_URL=postgresql://$DB:$db_password@localhost:5432/$DB
+DATABASE_URL=postgresql://$DB_USER:$db_password@localhost:5432/$DB
 AUTH=on
 BOARD_PASSWORD=$board_password
 SECRET_KEY=$(python3 -c 'import secrets; print(secrets.token_urlsafe(48))')
@@ -86,6 +90,16 @@ VENV="$HOME/virtualenv/$APP_ROOT/$PYTHON_VERSION"
 "$VENV/bin/pip" install --quiet -r requirements.txt
 "$VENV/bin/alembic" upgrade head >&2
 
+# The site root is a Node app, and sub-folders inherit that, so say this one is WSGI.
+HTACCESS="$HOME/public_html/$APP_URI/.htaccess"
+if ! grep -q '^PassengerAppType wsgi' "$HTACCESS"; then
+  {
+    echo "PassengerAppType wsgi"
+    echo "PassengerStartupFile passenger_wsgi.py"
+    echo "PassengerAppLogFile $HOME/$APP_ROOT/tmp/passenger.log"
+  } >> "$HTACCESS"
+fi
+
 mkdir -p tmp "$HOME/logs"
 touch tmp/restart.txt
 
@@ -104,6 +118,8 @@ fi
 
 echo "==> Checking $PUBLIC_URL"
 sleep 3
-curl -fsS "$PUBLIC_URL/api/health"
+# The host's firewall answers curl's default user agent with 406.
+UA="Mozilla/5.0 (UltraK deploy check)"
+curl -fsS -A "$UA" "$PUBLIC_URL/api/health"
 echo
-curl -fsS "$PUBLIC_URL/" | grep -q '<title>UltraK</title>' && echo "Web app OK"
+curl -fsS -A "$UA" "$PUBLIC_URL/" | grep -q '<title>UltraK</title>' && echo "Web app OK"
