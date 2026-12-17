@@ -1,8 +1,10 @@
 export type BoardColumn = 'planning' | 'working' | 'reviewing' | 'deployed'
 export type Lane = 'on_track' | 'risk'
+export type ChangeSource = 'web' | 'api' | 'claude' | 'system'
 
 export interface CardSummary {
   id: string
+  key: string
   title: string
   hero: string
   column: BoardColumn
@@ -12,6 +14,8 @@ export interface CardSummary {
   when_days: number
   due_at: string | null
   deployed_at: string | null
+  version: number
+  comment_count: number
 }
 
 export interface Board {
@@ -19,6 +23,61 @@ export interface Board {
   name: string
   columns: { column: BoardColumn; lanes: Record<Lane, CardSummary[]> }[]
 }
+
+export interface Comment {
+  id: string
+  author: string
+  body: string
+  source: ChangeSource
+  actor: string
+  created_at: string
+}
+
+export interface CardMove {
+  id: string
+  from_column: BoardColumn
+  to_column: BoardColumn
+  from_lane: Lane
+  to_lane: Lane
+  moved_at: string
+  source: ChangeSource
+  actor: string
+}
+
+export interface CardDetail extends CardSummary {
+  board_id: string
+  why: string
+  what: string
+  how: string
+  however: string
+  source: ChangeSource
+  created_at: string
+  updated_at: string
+  comments: Comment[]
+  moves: CardMove[]
+  risk_periods: { id: string; reason: string; marked_at: string; ended_at: string | null }[]
+}
+
+/** The fields a person can edit on a card. */
+export interface CardFields {
+  title: string
+  hero: string
+  why: string
+  what: string
+  how: string
+  when_days: number
+  however: string
+  blocked: boolean
+}
+
+export interface MoveTarget {
+  column: BoardColumn
+  lane: Lane
+  position?: number
+}
+
+export const COLUMNS: BoardColumn[] = ['planning', 'working', 'reviewing', 'deployed']
+export const LANES: Lane[] = ['on_track', 'risk']
 
 export const COLUMN_LABELS: Record<BoardColumn, string> = {
   planning: 'Planning',
@@ -32,12 +91,113 @@ export const LANE_LABELS: Record<Lane, string> = {
   risk: 'Risk',
 }
 
-export const LANES: Lane[] = ['on_track', 'risk']
+/** An error the API refused with: a stable code and a plain sentence. */
+export class ApiError extends Error {
+  readonly status: number
+  readonly code: string
 
-export async function fetchBoard(): Promise<Board> {
-  const response = await fetch('/api/board')
-  if (!response.ok) {
-    throw new Error(`Could not load the board (HTTP ${response.status})`)
+  constructor(status: number, code: string, message: string) {
+    super(message)
+    this.status = status
+    this.code = code
   }
+}
+
+const ACTOR_KEY = 'ultrak.actor'
+
+/** The name this browser's user typed. Sent with every change so history shows who acted. */
+export function getActorName(): string {
+  try {
+    return localStorage.getItem(ACTOR_KEY) ?? ''
+  } catch {
+    return ''
+  }
+}
+
+export function setActorName(name: string): void {
+  try {
+    localStorage.setItem(ACTOR_KEY, name)
+  } catch {
+    // Storage can be unavailable (private mode); the name then lasts for this page only.
+  }
+}
+
+async function request<T>(
+  path: string,
+  init: RequestInit = {},
+  failure = 'Request failed',
+): Promise<T> {
+  const headers = new Headers(init.headers)
+  headers.set('X-UltraK-Source', 'web')
+  const actor = getActorName().trim()
+  if (actor) headers.set('X-UltraK-Actor', actor)
+  if (init.body !== undefined) headers.set('Content-Type', 'application/json')
+
+  const response = await fetch(path, { ...init, headers })
+  if (!response.ok) {
+    let code = 'http_error'
+    let message = `${failure} (HTTP ${response.status})`
+    try {
+      const body = await response.json()
+      if (typeof body?.code === 'string') code = body.code
+      if (typeof body?.message === 'string') message = body.message
+    } catch {
+      // Not JSON (for example the proxy is down): keep the generic message.
+    }
+    throw new ApiError(response.status, code, message)
+  }
+  if (response.status === 204) return undefined as T
   return response.json()
+}
+
+export function fetchBoard(): Promise<Board> {
+  return request('/api/board', {}, 'Could not load the board')
+}
+
+export function fetchCard(id: string): Promise<CardDetail> {
+  return request(`/api/cards/${id}`, {}, 'Could not load the card')
+}
+
+export function createCard(fields: Partial<CardFields> & { title: string }): Promise<CardDetail> {
+  return request(
+    '/api/cards',
+    { method: 'POST', body: JSON.stringify(fields) },
+    'Could not create the card',
+  )
+}
+
+export function updateCard(
+  id: string,
+  changes: Partial<CardFields>,
+  version: number,
+): Promise<CardDetail> {
+  return request(
+    `/api/cards/${id}`,
+    { method: 'PATCH', body: JSON.stringify({ ...changes, version }) },
+    'Could not save the card',
+  )
+}
+
+export function deleteCard(id: string, version: number): Promise<void> {
+  return request(
+    `/api/cards/${id}?version=${version}`,
+    { method: 'DELETE' },
+    'Could not delete the card',
+  )
+}
+
+export function moveCard(id: string, target: MoveTarget, version: number): Promise<CardSummary> {
+  return request(
+    `/api/cards/${id}/move`,
+    { method: 'POST', body: JSON.stringify({ ...target, version }) },
+    'Could not move the card',
+  )
+}
+
+export function addComment(id: string, body: string): Promise<Comment> {
+  return request(
+    `/api/cards/${id}/comments`,
+    { method: 'POST', body: JSON.stringify({ body }) },
+    'Could not add the note',
+  )
 }

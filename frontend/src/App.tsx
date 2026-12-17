@@ -1,43 +1,101 @@
-import { useQuery } from '@tanstack/react-query'
-import { COLUMN_LABELS, LANE_LABELS, LANES, fetchBoard } from './api'
+import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
+import { useCallback, useState } from 'react'
+import BoardView from './BoardView'
+import CardPanel from './CardPanel'
+import {
+  createCard,
+  fetchBoard,
+  getActorName,
+  moveCard,
+  setActorName,
+  type Board,
+  type CardSummary,
+  type MoveTarget,
+} from './api'
+import { applyMove } from './boardState'
 
 export default function App() {
+  const queryClient = useQueryClient()
   const { data: board, error, isPending } = useQuery({ queryKey: ['board'], queryFn: fetchBoard })
+  const [openCardId, setOpenCardId] = useState<string | null>(null)
+  const [notice, setNotice] = useState<string | null>(null)
+  const [actor, setActor] = useState(getActorName)
+
+  // Moves feel instant: the card moves at once and rolls back if the server refuses.
+  const move = useMutation({
+    mutationFn: ({ card, target }: { card: CardSummary; target: MoveTarget }) =>
+      moveCard(card.id, target, card.version),
+    onMutate: async ({ card, target }) => {
+      await queryClient.cancelQueries({ queryKey: ['board'] })
+      const previous = queryClient.getQueryData<Board>(['board'])
+      if (previous) queryClient.setQueryData(['board'], applyMove(previous, card.id, target))
+      return { previous }
+    },
+    onError: (err, { card }, context) => {
+      if (context?.previous) queryClient.setQueryData(['board'], context.previous)
+      setNotice(`${card.key} was not moved. ${err.message}`)
+    },
+    onSettled: (_data, _err, { card }) => {
+      void queryClient.invalidateQueries({ queryKey: ['board'] })
+      void queryClient.invalidateQueries({ queryKey: ['card', card.id] })
+    },
+  })
+
+  const create = useMutation({
+    mutationFn: (title: string) => createCard({ title }),
+    onSuccess: (card) => {
+      void queryClient.invalidateQueries({ queryKey: ['board'] })
+      setOpenCardId(card.id)
+    },
+    onError: (err) => setNotice(err.message),
+  })
+
+  const { mutate: mutateMove } = move
+  const handleMove = useCallback(
+    (card: CardSummary, target: MoveTarget) => mutateMove({ card, target }),
+    [mutateMove],
+  )
+  const closePanel = useCallback(() => setOpenCardId(null), [])
 
   if (isPending) return <p className="status">Loading board…</p>
   if (error) return <p className="status error">{error.message}</p>
 
   return (
-    <main>
-      <h1>{board.name}</h1>
-      <div className="board" role="grid" aria-label={`${board.name} board`}>
-        <div className="lane-row" role="row">
-          <div className="corner" />
-          {board.columns.map(({ column, lanes }) => (
-            <div key={column} className="column-header" role="columnheader">
-              {COLUMN_LABELS[column]}
-              <span className="count">{lanes.on_track.length + lanes.risk.length}</span>
-            </div>
-          ))}
-        </div>
-        {LANES.map((lane) => (
-          <div key={lane} className="lane-row" role="row">
-            <div className="lane-header" role="rowheader">
-              {LANE_LABELS[lane]}
-            </div>
-            {board.columns.map(({ column, lanes }) => (
-              <div key={column} className={`cell lane-${lane}`} role="gridcell">
-                {lanes[lane].map((card) => (
-                  <article key={card.id} className={card.blocked ? 'card blocked' : 'card'}>
-                    <strong>{card.title}</strong>
-                    {card.hero && <span className="hero">{card.hero}</span>}
-                  </article>
-                ))}
-              </div>
-            ))}
+    <div className={openCardId ? 'layout with-panel' : 'layout'}>
+      <main>
+        <header className="top">
+          <h1>{board.name}</h1>
+          <label className="actor">
+            Your name
+            <input
+              value={actor}
+              maxLength={100}
+              placeholder="Shown on your notes and moves"
+              onChange={(e) => {
+                setActor(e.target.value)
+                setActorName(e.target.value)
+              }}
+            />
+          </label>
+        </header>
+        {notice && (
+          <div className="notice" role="alert">
+            <span>{notice}</span>
+            <button type="button" className="secondary" onClick={() => setNotice(null)}>
+              Dismiss
+            </button>
           </div>
-        ))}
-      </div>
-    </main>
+        )}
+        <BoardView
+          board={board}
+          onMove={handleMove}
+          onOpen={setOpenCardId}
+          onCreate={(title) => create.mutateAsync(title)}
+        />
+      </main>
+      {openCardId && (
+        <CardPanel key={openCardId} cardId={openCardId} onClose={closePanel} onError={setNotice} />
+      )}
+    </div>
   )
 }

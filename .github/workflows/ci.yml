@@ -72,6 +72,17 @@ jobs:
           curl --fail --silent http://localhost:8000/api/health
           curl --fail --silent http://localhost:5173/api/board | grep -q '"name":"UltraK"'
           curl --fail --silent http://localhost:5173/ | grep -q '<title>UltraK</title>'
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - name: End-to-end test (create, edit and drag a card)
+        working-directory: frontend
+        run: |
+          npm ci
+          npx playwright install --with-deps chromium
+          npx playwright test
       - name: Show logs on failure
         if: failure()
         run: docker compose logs
