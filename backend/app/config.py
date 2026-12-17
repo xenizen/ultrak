@@ -34,6 +34,9 @@ class Settings(BaseSettings):
     # Folder with the built web app (frontend/dist). When it exists, the API serves it,
     # so one container runs the whole board. Empty or missing: API only.
     static_dir: str = ""
+    # Serve the board under a sub-path, such as /ultrak for
+    # https://www.enochmgmt.com/ultrak/. Works whether or not the proxy in front strips it.
+    base_path: str = ""
     # The board's public address, such as https://ultrak.onrender.com. Shown in the MCP
     # setup instructions; optional.
     public_url: str = ""
@@ -46,6 +49,12 @@ class Settings(BaseSettings):
             if value.startswith(prefix):
                 return "postgresql+psycopg://" + value[len(prefix) :]
         return value
+
+    @field_validator("base_path")
+    @classmethod
+    def clean_base_path(cls, value: str) -> str:
+        value = value.strip().strip("/")
+        return f"/{value}" if value else ""
 
     @property
     def auth_on(self) -> bool:

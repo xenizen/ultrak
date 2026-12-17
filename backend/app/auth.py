@@ -363,7 +363,7 @@ def sign_in(payload: SignIn, request: Request, response: Response) -> Response:
         httponly=True,
         secure=settings.cookie_secure,
         samesite="lax",
-        path="/",
+        path=settings.base_path or "/",
     )
     return response
 
@@ -371,7 +371,7 @@ def sign_in(payload: SignIn, request: Request, response: Response) -> Response:
 @router.post("/sign-out", status_code=status.HTTP_204_NO_CONTENT)
 def sign_out(response: Response) -> Response:
     response.status_code = status.HTTP_204_NO_CONTENT
-    response.delete_cookie(SESSION_COOKIE, path="/")
+    response.delete_cookie(SESSION_COOKIE, path=get_settings().base_path or "/")
     return response
 
 

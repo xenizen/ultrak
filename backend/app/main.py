@@ -14,6 +14,7 @@ from starlette.routing import Route
 
 from app import auth, cards, rules, views
 from app.auth import require_access
+from app.base_path import BasePathMiddleware
 from app.config import get_settings
 from app.db import SessionLocal, get_session
 from app.errors import ApiError, install_error_handlers
@@ -86,6 +87,8 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+# Outermost, so every route (API, /mcp, the web app) sees paths without the sub-path.
+app.add_middleware(BasePathMiddleware)
 
 SessionDep = Annotated[Session, Depends(get_session)]
 

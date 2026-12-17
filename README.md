@@ -117,6 +117,7 @@ With `AUTH=on` (the default everywhere except `docker compose` and the tests):
 | `SECRET_KEY` | random at start | Signs session cookies. Set it, or each restart signs everyone out |
 | `COOKIE_SECURE` | `true` | Send the session cookie over HTTPS only |
 | `STATIC_DIR` | empty | Folder with the built web app; the production image sets it |
+| `BASE_PATH` | empty | Serve under a sub-path, such as `/ultrak`. A proxy may strip it or not |
 
 ## Claude and the MCP server
 

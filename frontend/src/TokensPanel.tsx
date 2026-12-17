@@ -1,6 +1,7 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query'
 import { useEffect, useState, type FormEvent } from 'react'
 import {
+  appUrl,
   createToken,
   fetchTokens,
   revokeToken,
@@ -75,7 +76,7 @@ export default function TokensPanel({ onClose }: TokensPanelProps) {
     })
   }
 
-  const mcpUrl = `${window.location.origin}/mcp`
+  const mcpUrl = appUrl('mcp')
   const command = created
     ? `claude mcp add --transport http ultrak ${mcpUrl} --header "Authorization: Bearer ${created.token}"`
     : ''

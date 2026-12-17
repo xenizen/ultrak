@@ -154,6 +154,14 @@ export function setActorName(name: string): void {
   }
 }
 
+/**
+ * Where the board is served, such as https://www.enochmgmt.com/ultrak/. API paths are
+ * resolved against it, so the same build works at a domain's root or under a sub-path.
+ */
+export function appUrl(path: string): string {
+  return new URL(path.replace(/^\//, ''), document.baseURI).toString()
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -165,7 +173,7 @@ async function request<T>(
   if (actor) headers.set('X-UltraK-Actor', actor)
   if (init.body !== undefined) headers.set('Content-Type', 'application/json')
 
-  const response = await fetch(path, { ...init, headers })
+  const response = await fetch(appUrl(path), { ...init, headers })
   if (!response.ok) {
     let code = 'http_error'
     let message = `${failure} (HTTP ${response.status})`

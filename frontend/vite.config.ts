@@ -7,6 +7,9 @@ const apiTarget = process.env.API_PROXY_TARGET ?? 'http://localhost:8000'
 
 export default defineConfig({
   plugins: [react()],
+  // Relative asset paths, so the built app works at a domain's root or under a sub-path
+  // such as /ultrak/.
+  base: './',
   server: {
     host: true,
     port: 5173,
