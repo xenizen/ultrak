@@ -10,6 +10,8 @@ dependencies = [
     "alembic>=1.14",
     "psycopg[binary]>=3.2",
     "pydantic-settings>=2.6",
+    "mcp>=2.3,<3",
+    "httpx>=0.28",
 ]
 
 [dependency-groups]
@@ -31,3 +33,7 @@ testpaths = ["tests"]
 
 [tool.ruff.lint.isort]
 known-third-party = ["alembic"]
+
+[tool.ruff.lint.per-file-ignores]
+# conftest sets AUTH=off before importing the app.
+"tests/conftest.py" = ["E402"]

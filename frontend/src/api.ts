@@ -233,3 +233,72 @@ export function addComment(id: string, body: string): Promise<Comment> {
     'Could not add the note',
   )
 }
+
+// ---------- access ----------
+
+export type TokenScope = 'read' | 'write' | 'delete'
+
+export interface AuthStatus {
+  auth: 'on' | 'off'
+  signed_in: boolean
+  via: 'open' | 'session' | 'token' | null
+  scopes: TokenScope[]
+  can_manage_tokens: boolean
+  password_set: boolean
+}
+
+export interface ApiToken {
+  id: string
+  name: string
+  prefix: string
+  scopes: TokenScope[]
+  source: 'claude' | 'api'
+  created_at: string
+  expires_at: string | null
+  last_used_at: string | null
+  revoked_at: string | null
+}
+
+/** A new token. `token` is shown only this once. */
+export interface CreatedToken extends ApiToken {
+  token: string
+}
+
+export interface TokenRequest {
+  name: string
+  scopes: TokenScope[]
+  source: 'claude' | 'api'
+  expires_in_days: number | null
+}
+
+export function fetchAuthStatus(): Promise<AuthStatus> {
+  return request('/api/auth/status', {}, 'Could not reach the board')
+}
+
+export function signIn(password: string): Promise<void> {
+  return request(
+    '/api/auth/sign-in',
+    { method: 'POST', body: JSON.stringify({ password }) },
+    'Could not sign in',
+  )
+}
+
+export function signOut(): Promise<void> {
+  return request('/api/auth/sign-out', { method: 'POST' }, 'Could not sign out')
+}
+
+export function fetchTokens(): Promise<ApiToken[]> {
+  return request('/api/tokens', {}, 'Could not load the API tokens')
+}
+
+export function createToken(fields: TokenRequest): Promise<CreatedToken> {
+  return request(
+    '/api/tokens',
+    { method: 'POST', body: JSON.stringify(fields) },
+    'Could not create the token',
+  )
+}
+
+export function revokeToken(id: string): Promise<void> {
+  return request(`/api/tokens/${id}`, { method: 'DELETE' }, 'Could not revoke the token')
+}

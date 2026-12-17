@@ -5,6 +5,12 @@ rebuilt from the Alembic migrations at the start of each run, so the tests also
 prove that the migrations work from an empty database and back.
 """
 
+import os
+
+# Most tests exercise the board itself, so they run with auth off; tests/test_auth.py
+# turns it on. Set before the app reads its settings.
+os.environ.setdefault("AUTH", "off")
+
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from pathlib import Path

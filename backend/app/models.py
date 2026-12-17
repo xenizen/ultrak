@@ -25,7 +25,7 @@ from sqlalchemy import (
     Text,
     func,
 )
-from sqlalchemy.dialects.postgresql import UUID
+from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import DeclarativeBase, Mapped, mapped_column, relationship
 
 # Fixed id of the single board seeded in v1. Multi-board support arrives in Phase 5.
@@ -263,3 +263,35 @@ class Comment(Base):
     created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
 
     card: Mapped[Card] = relationship(back_populates="comments")
+
+
+class TokenScope(enum.StrEnum):
+    """What an API token may do. Reading never changes the board; delete is separate from
+    write so an agent can be trusted with edits but not with removing cards."""
+
+    read = "read"  # board, cards, search, summary, activity
+    write = "write"  # create, edit, move, comment
+    delete = "delete"  # delete cards
+
+
+class ApiToken(Base):
+    """A personal access token for scripts and agents such as Claude.
+
+    Only a SHA-256 hash of the token is stored; the token itself is shown once, when it
+    is created. Changes made with a token record the token's source and name.
+    """
+
+    __tablename__ = "api_tokens"
+
+    id: Mapped[uuid.UUID] = _uuid_pk()
+    name: Mapped[str] = mapped_column(Text, nullable=False)
+    # First characters of the token, such as "uk_3fA9", so people can tell tokens apart.
+    prefix: Mapped[str] = mapped_column(Text, nullable=False)
+    token_hash: Mapped[str] = mapped_column(Text, nullable=False, unique=True)
+    scopes: Mapped[list[str]] = mapped_column(ARRAY(Text), nullable=False)
+    # Recorded on every change made with this token: api for scripts, claude for Claude.
+    source: Mapped[ChangeSource] = mapped_column(change_source_enum, nullable=False)
+    created_at: Mapped[datetime] = mapped_column(TZ, nullable=False, server_default=func.now())
+    expires_at: Mapped[datetime | None] = mapped_column(TZ)
+    last_used_at: Mapped[datetime | None] = mapped_column(TZ)
+    revoked_at: Mapped[datetime | None] = mapped_column(TZ)
