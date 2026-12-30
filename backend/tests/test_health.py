@@ -26,3 +26,11 @@ def test_health_reports_unreachable_database(client: TestClient) -> None:
 
 def test_openapi_docs_are_published(client: TestClient) -> None:
     assert client.get("/openapi.json").status_code == 200
+
+
+def test_api_and_mcp_responses_are_never_cached(client: TestClient) -> None:
+    for path in ("/api/health", "/api/auth/status", "/api/board"):
+        response = client.get(path)
+        assert response.headers["cache-control"] == "no-store, private", path
+    mcp = client.post("/mcp", json={})
+    assert mcp.headers["cache-control"] == "no-store, private"

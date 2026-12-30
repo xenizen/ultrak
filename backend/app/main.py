@@ -20,6 +20,7 @@ from app.db import SessionLocal, get_session
 from app.errors import ApiError, install_error_handlers
 from app.mcp_server import McpGate, build_mcp
 from app.models import DEFAULT_BOARD_ID, Board, BoardColumn, Card, Comment, Lane
+from app.no_store import NoStoreMiddleware
 from app.schemas import BoardOut, CardSummary, ColumnOut, ErrorOut
 
 logger = logging.getLogger("app.overdue")
@@ -87,6 +88,7 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
+app.add_middleware(NoStoreMiddleware)
 # Outermost, so every route (API, /mcp, the web app) sees paths without the sub-path.
 app.add_middleware(BasePathMiddleware)
 
