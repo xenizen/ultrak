@@ -47,11 +47,35 @@ def _run_lifespan(loop: asyncio.AbstractEventLoop) -> None:
     started.result(timeout=STARTUP_TIMEOUT_SECONDS)
 
 
-def make_application() -> ASGIMiddleware:
+def add_trailing_slash(wsgi_app):
+    """Redirect /ultrak to /ultrak/.
+
+    The web app loads its files with relative paths, so at /ultrak (no slash) the browser
+    would ask for /assets/... and show a blank page. Passenger 6.3 hands /ultrak to the
+    app as SCRIPT_NAME=/ultrak, PATH_INFO=/, the same as /ultrak/, so only REQUEST_URI
+    tells them apart.
+    """
+
+    def wrapped(environ, start_response):
+        script = environ.get("SCRIPT_NAME", "")
+        uri = environ.get("REQUEST_URI", "")
+        path, _, query = uri.partition("?")
+        if script and path == script:
+            location = f"{script}/" + (f"?{query}" if query else "")
+            start_response(
+                "308 Permanent Redirect", [("Location", location), ("Content-Length", "0")]
+            )
+            return [b""]
+        return wsgi_app(environ, start_response)
+
+    return wrapped
+
+
+def make_application():
     loop = asyncio.new_event_loop()
     threading.Thread(target=loop.run_forever, name="ultrak-asgi", daemon=True).start()
     _run_lifespan(loop)
-    return ASGIMiddleware(app, loop=loop)
+    return add_trailing_slash(ASGIMiddleware(app, loop=loop))
 
 
 application = make_application()

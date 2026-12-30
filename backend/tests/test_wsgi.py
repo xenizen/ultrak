@@ -5,9 +5,12 @@ import json
 from wsgiref.util import setup_testing_defaults
 
 
-def call(application, method: str, path: str, body: dict | None = None) -> tuple[str, bytes]:
+def call(
+    application, method: str, path: str, body: dict | None = None, **extra: str
+) -> tuple[str, bytes]:
     data = json.dumps(body).encode() if body is not None else b""
     environ: dict = {
+        **extra,
         "REQUEST_METHOD": method,
         "PATH_INFO": path,
         "CONTENT_LENGTH": str(len(data)),
@@ -53,3 +56,21 @@ def test_overdue_command_runs(capsys) -> None:
 
     overdue.main()
     assert "overdue card(s) into Risk" in capsys.readouterr().out
+
+
+def test_sub_path_without_slash_redirects_under_passenger() -> None:
+    from app.wsgi import application
+
+    # Passenger 6.3 passes /ultrak and /ultrak/ the same way; REQUEST_URI differs.
+    status, _ = call(
+        application, "GET", "/", SCRIPT_NAME="/ultrak", REQUEST_URI="/ultrak", QUERY_STRING=""
+    )
+    assert status.startswith("308")
+    status, _ = call(
+        application,
+        "GET",
+        "/api/health",
+        SCRIPT_NAME="/ultrak",
+        REQUEST_URI="/ultrak/api/health",
+    )
+    assert status.startswith("200")
