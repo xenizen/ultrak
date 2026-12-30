@@ -1,8 +1,12 @@
 """Who is making a request.
 
-Until API tokens arrive (Phase 4) and users (Phase 5), clients say who they are with two
-optional headers. The web app sends source "web" and the name its user typed; an agent
-such as Claude sends source "claude". Requests without headers count as source "api".
+Until users arrive (Phase 5), clients say who they are with two optional headers. The web
+app sends source "web" and the name its user typed; an agent such as Claude sends source
+"claude". Requests without headers count as source "api".
+
+A request made with an API token always records the token's source, whatever the header
+says, and the token's name when no X-UltraK-Actor is sent. So Claude's changes show as
+Claude's even if a client forgets the headers.
 
     X-UltraK-Source: web | api | claude
     X-UltraK-Actor:  a display name, such as "Enoch" or "Claude"
@@ -15,6 +19,7 @@ from typing import Annotated
 
 from fastapi import Depends, Header
 
+from app.auth import PrincipalDep
 from app.errors import ApiError
 from app.models import ChangeSource
 
@@ -29,6 +34,7 @@ class Actor:
 
 
 def get_actor(
+    principal: PrincipalDep,
     x_ultrak_source: Annotated[
         str | None, Header(description=f"One of {', '.join(CLIENT_SOURCES)}. Default api.")
     ] = None,
@@ -50,6 +56,8 @@ def get_actor(
             "invalid_actor",
             f"X-UltraK-Actor must be at most {MAX_ACTOR_LENGTH} characters.",
         )
+    if principal.token_source is not None:
+        return Actor(source=principal.token_source, name=name or principal.token_name)
     return Actor(source=ChangeSource(source_text), name=name)
 
 

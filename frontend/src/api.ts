@@ -154,6 +154,14 @@ export function setActorName(name: string): void {
   }
 }
 
+/**
+ * Where the board is served, such as https://www.enochmgmt.com/ultrak/. API paths are
+ * resolved against it, so the same build works at a domain's root or under a sub-path.
+ */
+export function appUrl(path: string): string {
+  return new URL(path.replace(/^\//, ''), document.baseURI).toString()
+}
+
 async function request<T>(
   path: string,
   init: RequestInit = {},
@@ -165,7 +173,7 @@ async function request<T>(
   if (actor) headers.set('X-UltraK-Actor', actor)
   if (init.body !== undefined) headers.set('Content-Type', 'application/json')
 
-  const response = await fetch(path, { ...init, headers })
+  const response = await fetch(appUrl(path), { ...init, headers })
   if (!response.ok) {
     let code = 'http_error'
     let message = `${failure} (HTTP ${response.status})`
@@ -232,4 +240,73 @@ export function addComment(id: string, body: string): Promise<Comment> {
     { method: 'POST', body: JSON.stringify({ body }) },
     'Could not add the note',
   )
+}
+
+// ---------- access ----------
+
+export type TokenScope = 'read' | 'write' | 'delete'
+
+export interface AuthStatus {
+  auth: 'on' | 'off'
+  signed_in: boolean
+  via: 'open' | 'session' | 'token' | null
+  scopes: TokenScope[]
+  can_manage_tokens: boolean
+  password_set: boolean
+}
+
+export interface ApiToken {
+  id: string
+  name: string
+  prefix: string
+  scopes: TokenScope[]
+  source: 'claude' | 'api'
+  created_at: string
+  expires_at: string | null
+  last_used_at: string | null
+  revoked_at: string | null
+}
+
+/** A new token. `token` is shown only this once. */
+export interface CreatedToken extends ApiToken {
+  token: string
+}
+
+export interface TokenRequest {
+  name: string
+  scopes: TokenScope[]
+  source: 'claude' | 'api'
+  expires_in_days: number | null
+}
+
+export function fetchAuthStatus(): Promise<AuthStatus> {
+  return request('/api/auth/status', {}, 'Could not reach the board')
+}
+
+export function signIn(password: string): Promise<void> {
+  return request(
+    '/api/auth/sign-in',
+    { method: 'POST', body: JSON.stringify({ password }) },
+    'Could not sign in',
+  )
+}
+
+export function signOut(): Promise<void> {
+  return request('/api/auth/sign-out', { method: 'POST' }, 'Could not sign out')
+}
+
+export function fetchTokens(): Promise<ApiToken[]> {
+  return request('/api/tokens', {}, 'Could not load the API tokens')
+}
+
+export function createToken(fields: TokenRequest): Promise<CreatedToken> {
+  return request(
+    '/api/tokens',
+    { method: 'POST', body: JSON.stringify(fields) },
+    'Could not create the token',
+  )
+}
+
+export function revokeToken(id: string): Promise<void> {
+  return request(`/api/tokens/${id}`, { method: 'DELETE' }, 'Could not revoke the token')
 }

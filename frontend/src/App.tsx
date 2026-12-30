@@ -3,12 +3,15 @@ import { useCallback, useEffect, useState } from 'react'
 import BoardView from './BoardView'
 import CardPanel from './CardPanel'
 import RiskDialog from './RiskDialog'
+import TokensPanel from './TokensPanel'
 import {
   createCard,
   fetchBoard,
   getActorName,
   moveCard,
   setActorName,
+  signOut,
+  type AuthStatus,
   type Board,
   type CardSummary,
   type MoveTarget,
@@ -21,10 +24,20 @@ const TOAST_MS = 5000
 const deployedEarly = (key: string, n: number) =>
   `${key} deployed ${n} day${n === 1 ? '' : 's'} early 🎉`
 
-export default function App() {
+interface AppProps {
+  /** Who is signed in. Without it (auth off, or in tests) there is no tokens or sign-out button. */
+  access?: AuthStatus
+}
+
+export default function App({ access }: AppProps) {
   const queryClient = useQueryClient()
   const { data: board, error, isPending } = useQuery({ queryKey: ['board'], queryFn: fetchBoard })
-  const [openCardId, setOpenCardId] = useState<string | null>(null)
+  const [openCardId, setOpenCardIdState] = useState<string | null>(null)
+  const [tokensOpen, setTokensOpen] = useState(false)
+  const setOpenCardId = useCallback((id: string | null) => {
+    setOpenCardIdState(id)
+    if (id) setTokensOpen(false)
+  }, [])
   const [notice, setNotice] = useState<string | null>(null)
   const [actor, setActor] = useState(getActorName)
   const [pendingRisk, setPendingRisk] = useState<{ card: CardSummary; target: MoveTarget } | null>(
@@ -89,29 +102,55 @@ export default function App() {
     },
     [mutateMove],
   )
-  const closePanel = useCallback(() => setOpenCardId(null), [])
+  const closePanel = useCallback(() => setOpenCardId(null), [setOpenCardId])
+  const closeTokens = useCallback(() => setTokensOpen(false), [])
   const cancelRisk = useCallback(() => setPendingRisk(null), [])
 
   if (isPending) return <p className="status">Loading board…</p>
   if (error) return <p className="status error">{error.message}</p>
 
   return (
-    <div className={openCardId ? 'layout with-panel' : 'layout'}>
+    <div className={openCardId || tokensOpen ? 'layout with-panel' : 'layout'}>
       <main>
         <header className="top">
           <h1>{board.name}</h1>
-          <label className="actor">
-            Your name
-            <input
-              value={actor}
-              maxLength={100}
-              placeholder="Shown on your notes and moves"
-              onChange={(e) => {
-                setActor(e.target.value)
-                setActorName(e.target.value)
-              }}
-            />
-          </label>
+          <div className="top-actions">
+            <label className="actor">
+              Your name
+              <input
+                value={actor}
+                maxLength={100}
+                placeholder="Shown on your notes and moves"
+                onChange={(e) => {
+                  setActor(e.target.value)
+                  setActorName(e.target.value)
+                }}
+              />
+            </label>
+            {access?.can_manage_tokens && access.auth === 'on' && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  setOpenCardIdState(null)
+                  setTokensOpen(true)
+                }}
+              >
+                API tokens
+              </button>
+            )}
+            {access?.via === 'session' && (
+              <button
+                type="button"
+                className="secondary"
+                onClick={() => {
+                  void signOut().finally(() => queryClient.invalidateQueries())
+                }}
+              >
+                Sign out
+              </button>
+            )}
+          </div>
         </header>
         {notice && (
           <div className="notice" role="alert">
@@ -132,6 +171,7 @@ export default function App() {
       {openCardId && (
         <CardPanel key={openCardId} cardId={openCardId} onClose={closePanel} onError={setNotice} />
       )}
+      {tokensOpen && <TokensPanel onClose={closeTokens} />}
       {pendingRisk && (
         <RiskDialog
           card={pendingRisk.card}

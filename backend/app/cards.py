@@ -7,15 +7,16 @@ estimate changes go through the time and risk rules in app.rules.
 import uuid
 from typing import Annotated
 
-from fastapi import APIRouter, Depends, Query, Response, status
+from fastapi import APIRouter, Depends, Path, Query, Response, status
 from sqlalchemy import func, select
 from sqlalchemy.orm import Session, selectinload
 
 from app import clock, rules
 from app.actor import ActorDep
+from app.auth import require_access
 from app.db import get_session
 from app.errors import ApiError, card_not_found
-from app.models import BoardColumn, Card, Comment, Lane
+from app.models import CARD_KEY_PREFIX, BoardColumn, Card, Comment, Lane
 from app.positions import cell_size, lock_board, shift_positions
 from app.schemas import (
     CardCreate,
@@ -34,6 +35,7 @@ SessionDep = Annotated[Session, Depends(get_session)]
 router = APIRouter(
     prefix="/api/cards",
     tags=["cards"],
+    dependencies=[Depends(require_access)],
     responses={
         404: {"model": ErrorOut, "description": "card_not_found"},
         422: {
@@ -47,13 +49,32 @@ CONFLICT = {409: {"model": ErrorOut, "description": "version_conflict"}}
 MOVE_CONFLICT = {409: {"model": ErrorOut, "description": "version_conflict or still_overdue"}}
 
 
+CardRef = Annotated[
+    str, Path(description="The card's id (a UUID) or its key, such as UK-42", max_length=64)
+]
+
+
 # ---------- helpers ----------
 
 
-def get_card_for_update(session: Session, card_id: uuid.UUID) -> Card:
-    card = session.scalar(select(Card).where(Card.id == card_id).with_for_update())
+def card_condition(ref: str):
+    """A WHERE clause for a card named by id or by key (UK-42, uk-42 or just 42)."""
+    text = ref.strip()
+    upper = text.upper()
+    if upper.startswith(CARD_KEY_PREFIX):
+        upper = upper[len(CARD_KEY_PREFIX) :]
+    if upper.isdigit():
+        return Card.number == int(upper)
+    try:
+        return Card.id == uuid.UUID(text)
+    except ValueError:
+        raise card_not_found(ref) from None
+
+
+def get_card_for_update(session: Session, ref: str | uuid.UUID) -> Card:
+    card = session.scalar(select(Card).where(card_condition(str(ref))).with_for_update())
     if card is None:
-        raise card_not_found(card_id)
+        raise card_not_found(ref)
     return card
 
 
@@ -91,6 +112,7 @@ def create_card(payload: CardCreate, session: SessionDep, actor: ActorDep) -> Ca
         lane=Lane.on_track,
         position=cell_size(session, board.id, BoardColumn.planning, Lane.on_track),
         source=actor.source,
+        created_at=clock.now(),
         **payload.model_dump(),
     )
     session.add(card)
@@ -100,11 +122,11 @@ def create_card(payload: CardCreate, session: SessionDep, actor: ActorDep) -> Ca
 
 
 @router.get("/{card_id}")
-def get_card(card_id: uuid.UUID, session: SessionDep) -> CardDetail:
+def get_card(card_id: CardRef, session: SessionDep) -> CardDetail:
     """One card with its notes, move history and risk history."""
     card = session.scalar(
         select(Card)
-        .where(Card.id == card_id)
+        .where(card_condition(card_id))
         .options(
             selectinload(Card.comments),
             selectinload(Card.moves),
@@ -120,7 +142,7 @@ def get_card(card_id: uuid.UUID, session: SessionDep) -> CardDetail:
 
 @router.patch("/{card_id}", responses=CONFLICT)
 def update_card(
-    card_id: uuid.UUID, payload: CardUpdate, session: SessionDep, actor: ActorDep
+    card_id: CardRef, payload: CardUpdate, session: SessionDep, actor: ActorDep
 ) -> CardOut:
     """Edit title, hero, why, what, how, when_days, however or blocked.
 
@@ -147,7 +169,7 @@ def update_card(
 
 @router.delete("/{card_id}", status_code=status.HTTP_204_NO_CONTENT, responses=CONFLICT)
 def delete_card(
-    card_id: uuid.UUID,
+    card_id: CardRef,
     session: SessionDep,
     _actor: ActorDep,
     version: Annotated[int | None, Query(ge=1, description="Refuse if the card changed")] = None,
@@ -166,7 +188,7 @@ def delete_card(
 
 @router.post("/{card_id}/move", responses=MOVE_CONFLICT)
 def move_card(
-    card_id: uuid.UUID, payload: MoveRequest, session: SessionDep, actor: ActorDep
+    card_id: CardRef, payload: MoveRequest, session: SessionDep, actor: ActorDep
 ) -> MoveResult:
     """Move a card to any column and lane, and a place within that cell.
 
@@ -233,13 +255,14 @@ def move_result(session: Session, card: Card, *, early_finish: bool) -> MoveResu
 
 @router.post("/{card_id}/comments", status_code=status.HTTP_201_CREATED)
 def add_comment(
-    card_id: uuid.UUID, payload: CommentCreate, session: SessionDep, actor: ActorDep
+    card_id: CardRef, payload: CommentCreate, session: SessionDep, actor: ActorDep
 ) -> CommentOut:
     """Add a note to the card's running comments (append only)."""
-    if session.get(Card, card_id) is None:
+    card = session.scalar(select(Card).where(card_condition(card_id)))
+    if card is None:
         raise card_not_found(card_id)
     comment = Comment(
-        card_id=card_id,
+        card_id=card.id,
         body=payload.body,
         author=payload.author or actor.name,
         source=actor.source,

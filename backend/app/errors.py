@@ -36,11 +36,19 @@ SERVER_FIELDS = {
 
 
 class ApiError(Exception):
-    def __init__(self, status_code: int, code: str, message: str, **extra: Any) -> None:
+    def __init__(
+        self,
+        status_code: int,
+        code: str,
+        message: str,
+        headers: dict[str, str] | None = None,
+        **extra: Any,
+    ) -> None:
         super().__init__(message)
         self.status_code = status_code
         self.code = code
         self.message = message
+        self.headers = headers
         self.extra = extra
 
 
@@ -49,7 +57,7 @@ def error_body(code: str, message: str, **extra: Any) -> dict[str, Any]:
 
 
 def card_not_found(card_id: object) -> ApiError:
-    return ApiError(404, "card_not_found", f"No card with id {card_id}.")
+    return ApiError(404, "card_not_found", f"No card {card_id}.")
 
 
 def _field_name(loc: tuple[Any, ...]) -> str:
@@ -94,7 +102,9 @@ def install_error_handlers(app: FastAPI) -> None:
     @app.exception_handler(ApiError)
     async def _api_error(_request: Request, exc: ApiError) -> JSONResponse:
         return JSONResponse(
-            status_code=exc.status_code, content=error_body(exc.code, exc.message, **exc.extra)
+            status_code=exc.status_code,
+            content=error_body(exc.code, exc.message, **exc.extra),
+            headers=exc.headers,
         )
 
     @app.exception_handler(RequestValidationError)

@@ -22,6 +22,8 @@ services:
     build: ./backend
     environment:
       DATABASE_URL: postgresql+psycopg://ultrak:ultrak@db:5432/ultrak
+      # Local development only: no sign-in, no tokens. A deployed board keeps AUTH on.
+      AUTH: "off"
     ports:
       - "8000:8000"
     depends_on:
